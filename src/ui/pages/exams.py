@@ -14,6 +14,7 @@
 6. 清晰的成功與失敗提示訊息
 """
 import os
+from urllib.parse import quote
 import gradio as gr
 from typing import List, Tuple
 from src.data.exam_service import ExamService
@@ -257,7 +258,9 @@ def render_exams_page():
 
             # 構建原始考卷預覽 HTML
             if ext == ".pdf":
-                encoded_path = file_path.replace("\\", "/")
+                # 將反斜線轉為正斜線，並做 URL 編碼避免檔名中文或空格導致瀏覽器 404
+                norm_path = os.path.abspath(file_path).replace("\\", "/")
+                encoded_path = quote(norm_path, safe="/:")
                 # Gradio 6.x 中，靜態檔案端點為 /gradio_api/file=
                 pdf_preview_content = f"""
                 <div style="width: 100%; border-radius: 8px; overflow: hidden; border: 1px solid #CBD5E1; background: #525659;">

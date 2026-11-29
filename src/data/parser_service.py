@@ -3,9 +3,10 @@
 考題文字讀取與解析服務層 (Document Parser Service)。
 負責：
 1. 使用 PyMuPDF (pymupdf) 讀取 PDF 檔案：
-   - 採用區塊與行座標自然聚合排序 (sort=True 搭配視覺行合併)
-   - 解決分散字元垂直孤立排列問題 (如「請勿在此線以下命題」)
-   - 保留頁首、頁尾、勾選欄位、題號、題目內文、選項 (a/b/c/d) 與數學公式結構
+   - 版面區域辨識：區分「頁首考試資訊」、「主要考題內容區」、「左右兩側邊界區」與「頁尾說明」
+   - 解決兩側直排裝飾文字（如「請勿在此線以外命題」）干擾主要題目與選項的問題
+   - 保留頁首、頁尾、勾選欄位、題號、題目內文、選項 (a/b/c/d) 與數學公式的真實順序
+   - 左右邊界文字獨立整理，不混入考題本文
 2. 使用 python-docx 讀取 DOCX 檔案（段落與表格文字讀取）
 3. 提供統一的解析介面與統計資訊 (頁數/段落數、總字數、讀取狀態)
 """
@@ -16,73 +17,94 @@ class DocumentParserService:
     """提供 PDF 與 DOCX 考題文字內容擷取"""
 
     @classmethod
-    def _reconstruct_page_lines(cls, page) -> str:
+    def _parse_page_layout(cls, page, page_num: int, total_pages: int) -> str:
         """
-        以視覺閱讀順序重新重組頁面文字：
-        1. 優先使用 PyMuPDF 具備版面排序的 get_text('text', sort=True)
-        2. 清理過度斷行的單字問題，並確保水平連續文字自然合併
-        3. 完整保留題目序號、選項與公式
+        對單一 PDF 頁面執行結構化版面區域辨識：
+        1. 區分左右兩側邊界區 (Left/Right Margins)，獨立擷取，不混雜入主考題
+        2. 主要版面區 (Main Body) 依序分離：
+           - 頁首考試資訊 (Header)
+           - 核心考題與題型選項 (Exam Content)
+           - 頁尾與試題提示 (Footer)
         """
-        # 1. 取得排序後的文字
-        text_sorted = page.get_text("text", sort=True)
-        if not text_sorted.strip():
-            return ""
+        import pymupdf
 
-        raw_lines = text_sorted.splitlines()
-        reconstructed_lines: List[str] = []
+        w, h = page.rect.width, page.rect.height
 
-        # 緩衝區用來暫存可能被誤拆成單字垂直排列的行
-        single_char_buffer: List[str] = []
+        # 1. 偵測左右兩側邊緣裝飾文字 (寬度約 28 pt，避免直排文字滲入題目中央)
+        margin_w = 28.0
+        left_clip = pymupdf.Rect(0, 0, margin_w, h)
+        right_clip = pymupdf.Rect(w - margin_w, 0, w, h)
+        main_clip = pymupdf.Rect(margin_w, 0, w - margin_w, h)
 
-        for line in raw_lines:
+        left_text = page.get_text("text", clip=left_clip, sort=True).replace("\n", "").strip()
+        right_text = page.get_text("text", clip=right_clip, sort=True).replace("\n", "").strip()
+
+        # 2. 擷取主要區域文字 (sort=True 依自然閱讀順序)
+        main_text = page.get_text("text", clip=main_clip, sort=True)
+        main_lines = [l.rstrip() for l in main_text.splitlines() if l.strip()]
+
+        header_lines: List[str] = []
+        body_lines: List[str] = []
+        footer_lines: List[str] = []
+
+        # 頁首關鍵字詞過濾
+        header_keywords = [
+            "中原大學", "考試命題紙", "科目名稱：", "開課班級：", "教師簽名：",
+            "考試時間：", "課程代碼：", "本份試題共", "可攜帶", "應考",
+            "直接在命題紙上作答", "請勿在背面命題", "考試總分：", "上學期", "下學期", "期中", "學期 考試"
+        ]
+
+        # 頁尾關鍵字詞過濾
+        footer_keywords = [
+            "教育理念", "請勿在此線以下命題", "請   勿   在   此   線   以   下   命   題"
+        ]
+
+        for line in main_lines:
             stripped = line.strip()
-            
-            # 若為單一中文字（或標點），可能是垂直排版或間距過大被拆開的字
-            # 例如：請 / 勿 / 在 / 此 / 線 / 以 / 下 / 命 / 題
-            if len(stripped) == 1 and ('\u4e00' <= stripped <= '\u9fff' or stripped in '，。、；：！？'):
-                single_char_buffer.append(stripped)
-                continue
+            # 判斷是否屬於頁首資訊 (主要在頁面上半部)
+            if any(k in stripped for k in header_keywords) and len(body_lines) == 0:
+                header_lines.append(stripped)
+            # 判斷是否屬於頁尾提示 (在頁面底部)
+            elif any(k in stripped for k in footer_keywords):
+                footer_lines.append(stripped)
             else:
-                # 遇到非單字行時，若緩衝區有暫存的單字
-                if single_char_buffer:
-                    if len(single_char_buffer) >= 3:
-                        # 3 個字以上連續單字行，合併為完整橫向語句
-                        merged_chars = "".join(single_char_buffer)
-                        reconstructed_lines.append(merged_chars)
-                    else:
-                        # 少於 3 個字，依序加入
-                        reconstructed_lines.extend(single_char_buffer)
-                    single_char_buffer.clear()
+                body_lines.append(line)
 
-                reconstructed_lines.append(line)
+        # 3. 結構化組裝輸出
+        sections = [f"--- [第 {page_num} 頁 / 共 {total_pages} 頁] ---"]
 
-        # 處理結尾剩餘的單字緩衝區
-        if single_char_buffer:
-            if len(single_char_buffer) >= 3:
-                merged_chars = "".join(single_char_buffer)
-                reconstructed_lines.append(merged_chars)
-            else:
-                reconstructed_lines.extend(single_char_buffer)
-            single_char_buffer.clear()
+        # 邊界獨立註記（若存在）
+        margin_notes = []
+        if left_text:
+            margin_notes.append(f"左側邊界註記：{left_text}")
+        if right_text:
+            margin_notes.append(f"右側邊界註記：{right_text}")
+        if margin_notes:
+            sections.append(f"【邊界文字】{' | '.join(margin_notes)}")
 
-        # 合併為整頁文字，清理連續多餘的空行 (最多保留一個空行)
-        cleaned_page_text = []
-        consecutive_blank = 0
-        for l in reconstructed_lines:
-            if not l.strip():
-                consecutive_blank += 1
-                if consecutive_blank <= 1:
-                    cleaned_page_text.append("")
-            else:
-                consecutive_blank = 0
-                cleaned_page_text.append(l)
+        # 頁首資訊
+        if header_lines:
+            sections.append("【考試資訊】")
+            sections.append("\n".join(header_lines))
+            sections.append("")
 
-        return "\n".join(cleaned_page_text)
+        # 主要考題內容
+        if body_lines:
+            sections.append("【考題內容】")
+            sections.append("\n".join(body_lines))
+
+        # 頁尾說明
+        if footer_lines:
+            sections.append("")
+            sections.append("【頁尾註記】")
+            sections.append("\n".join(footer_lines))
+
+        return "\n".join(sections)
 
     @classmethod
     def extract_text_from_pdf(cls, file_path: str) -> Dict[str, Any]:
         """
-        從 PDF 檔案提取純文字，支援多頁結構化與版面順序重組。
+        從 PDF 檔案提取純文字，支援多頁結構化與版面區域辨識。
         """
         import pymupdf
 
@@ -114,9 +136,9 @@ class DocumentParserService:
 
             for page_num in range(page_count):
                 page = doc[page_num]
-                page_text = cls._reconstruct_page_lines(page).strip()
+                page_text = cls._parse_page_layout(page, page_num + 1, page_count).strip()
                 if page_text:
-                    extracted_pages.append(f"--- [第 {page_num + 1} 頁 / 共 {page_count} 頁] ---\n{page_text}")
+                    extracted_pages.append(page_text)
                     total_chars += len(page_text)
                 else:
                     extracted_pages.append(f"--- [第 {page_num + 1} 頁 / 共 {page_count} 頁] ---\n(本頁無可辨識之文字，可能為純掃描圖片)")
