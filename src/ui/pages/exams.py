@@ -23,6 +23,7 @@ from typing import List, Tuple, Dict, Any
 from src.data.exam_service import ExamService
 from src.data.parser_service import DocumentParserService
 from src.data.question_service import QuestionService
+from src.data.analysis_service import AnalysisService
 
 def _format_exam_table_data() -> Tuple[List[List[str]], List[Tuple[str, str]]]:
     """將現有考題轉為 Dataframe 表格展示格式與 Dropdown 選單項目"""
@@ -240,6 +241,157 @@ def _render_questions_html(questions: List[Dict[str, Any]], stats: Dict[str, Any
 
     return stats_html + "".join(cards_html)
 
+def _render_analysis_dashboard_html(stats: Dict[str, Any], filter_desc: str) -> str:
+    """產生教師考題基礎統計分析儀表板的 HTML"""
+    if not stats or stats.get("total_questions", 0) == 0:
+        return """
+        <div style="padding: 30px; text-align: center; color: #64748B; background: #F8FAFC; border-radius: 8px; border: 1px dashed #CBD5E1;">
+            💡 該篩選條件下尚無已切割題目的考卷資料。請確認上方考卷是否已執行「✂️ 開始辨識題目」！
+        </div>
+        """
+
+    exam_count = stats.get("exam_count", 0)
+    total_q = stats.get("total_questions", 0)
+    type_counts = stats.get("type_counts", {})
+    type_percentages = stats.get("type_percentages", {})
+    score_analysis = stats.get("score_analysis", {})
+    page_dist = stats.get("page_distribution", {})
+    exam_summaries = stats.get("exam_summaries", [])
+
+    # 1. 題型分佈進度條與統計卡片
+    type_bars = []
+    color_palette = {
+        "選擇題": "#2563EB",
+        "計算題": "#7C3AED",
+        "是非題": "#059669",
+        "填充題": "#D97706",
+        "問答題": "#DC2626",
+        "其他／待確認": "#64748B"
+    }
+
+    for t, count in type_counts.items():
+        pct = type_percentages.get(t, 0.0)
+        c = color_palette.get(t, "#3B82F6")
+        type_bars.append(f"""
+        <div style="margin-bottom: 12px;">
+            <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px;">
+                <span style="font-weight: 600; color: #334155;">{t}</span>
+                <span style="color: #64748B;">{count} 題 ({pct}%)</span>
+            </div>
+            <div style="width: 100%; background: #E2E8F0; border-radius: 999px; height: 8px; overflow: hidden;">
+                <div style="width: {pct}%; background: {c}; height: 100%; border-radius: 999px;"></div>
+            </div>
+        </div>
+        """)
+
+    # 2. 配分統計分析
+    total_id_score = score_analysis.get("total_identifiable_score", 0.0)
+    is_score_comp = score_analysis.get("is_score_complete", False)
+    type_scores = score_analysis.get("type_scores", {})
+    type_score_pcts = score_analysis.get("type_score_percentages", {})
+
+    if total_id_score > 0:
+        score_comp_badge = '<span class="sf-badge badge-success" style="font-size: 11px;">配分資料完整</span>' if is_score_comp else '<span class="sf-badge badge-warning" style="font-size: 11px;">部分題目未標記配分</span>'
+        score_items = []
+        for t, sc in type_scores.items():
+            sc_pct = type_score_pcts.get(t, 0.0)
+            score_items.append(f"""
+            <div style="padding: 8px 12px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 6px; flex: 1; min-width: 120px;">
+                <div style="font-size: 12px; color: #64748B;">{t}總分</div>
+                <div style="font-size: 16px; font-weight: 700; color: #0F172A;">{sc:.0f} 分 <span style="font-size: 11px; font-weight: 500; color: #2563EB;">({sc_pct}%)</span></div>
+            </div>
+            """)
+        score_block = f"""
+        <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 8px;">
+            {"".join(score_items)}
+        </div>
+        <div style="margin-top: 8px; font-size: 12px; color: #64748B;">
+            總可辨識總分：<b style="color: #0F172A;">{total_id_score:.0f} 分</b> {score_comp_badge}
+        </div>
+        """
+    else:
+        score_block = """
+        <div style="padding: 12px; background: #F8FAFC; border-radius: 6px; color: #64748B; font-size: 13px;">
+            ⚠️ 查無明確標記之配分資料（未將無配分題目強行視為 0 分）。
+        </div>
+        """
+
+    # 3. 頁面分布
+    page_chips = "".join([
+        f'<span style="padding: 4px 10px; background: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 6px; font-size: 12px; color: #1D4ED8; margin-right: 6px; margin-bottom: 6px; display: inline-block;">第 {p} 頁：<b>{cnt}</b> 題</span>'
+        for p, cnt in page_dist.items()
+    ])
+
+    # 4. 考卷明細卡
+    exam_badges = "".join([
+        f'<li style="margin-bottom: 4px; font-size: 12px; color: #475569;">📄 <b>{e["filename"]}</b> ({e["year"]}, {e["exam_type"]})：共 <b>{e["question_count"]}</b> 題</li>'
+        for e in exam_summaries
+    ])
+
+    return f"""
+    <div style="padding: 18px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 16px; box-shadow: 0 1px 3px 0 rgba(0,0,0,0.05);">
+        <!-- 頂部綜覽指標 -->
+        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #F1F5F9; padding-bottom: 12px; margin-bottom: 16px; flex-wrap: wrap; gap: 8px;">
+            <div>
+                <span style="font-size: 16px; font-weight: 700; color: #0F172A;">📊 教師考題出題風格統計分析</span>
+                <span style="font-size: 12px; color: #64748B; margin-left: 8px;">({filter_desc})</span>
+            </div>
+            <div style="display: flex; gap: 8px;">
+                <span class="sf-badge badge-primary">納入考卷：{exam_count} 份</span>
+                <span class="sf-badge badge-success">分析總題數：{total_q} 題</span>
+            </div>
+        </div>
+
+        <!-- 兩欄式數據展示 -->
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; margin-bottom: 16px;">
+            <!-- 題型分佈 -->
+            <div style="padding: 14px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px;">
+                <div style="font-size: 13px; font-weight: 700; color: #1E293B; margin-bottom: 10px;">🧩 題型比例與題數分佈</div>
+                {"".join(type_bars)}
+            </div>
+
+            <!-- 配分分析 -->
+            <div style="padding: 14px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px;">
+                <div style="font-size: 13px; font-weight: 700; color: #1E293B; margin-bottom: 10px;">💰 題型配分結構分析</div>
+                {score_block}
+                <div style="margin-top: 14px; font-size: 13px; font-weight: 700; color: #1E293B; margin-bottom: 6px;">📄 頁面題目分布</div>
+                <div>{page_chips}</div>
+            </div>
+        </div>
+
+        <!-- 納入考卷列表 -->
+        <div style="padding: 10px 14px; background: #F1F5F9; border-radius: 6px;">
+            <div style="font-size: 12px; font-weight: 700; color: #334155; margin-bottom: 4px;">📑 統計資料來源考卷：</div>
+            <ul style="margin: 0; padding-left: 20px;">
+                {exam_badges}
+            </ul>
+        </div>
+    </div>
+    """
+
+def _render_analysis_questions_table_data(questions_detail: List[Dict[str, Any]], filter_type: str = "全部題型") -> List[List[str]]:
+    """將題目明細轉換為 Dataframe 格式，支援依題型進一步過濾，保留資料來源反查追溯"""
+    rows = []
+    for q in questions_detail:
+        if filter_type != "全部題型" and q.get("question_type") != filter_type:
+            continue
+        
+        # 截取簡潔題目預覽
+        stem_preview = q.get("stem", "").replace("\n", " ").strip()
+        if len(stem_preview) > 60:
+            stem_preview = stem_preview[:60] + "..."
+            
+        rows.append([
+            q.get("display_number", ""),
+            q.get("question_type", ""),
+            q.get("score_display", ""),
+            f"第 {q.get('page', 1)} 頁",
+            q.get("exam_filename", ""),
+            q.get("year", ""),
+            stem_preview
+        ])
+    return rows
+
 def render_exams_page():
     """渲染教師考題分析中的『考題上傳、管理、檢視與題目切割』頁面"""
     with gr.Column(visible=False) as page_container:
@@ -424,7 +576,164 @@ def render_exams_page():
                 visible=True
             )
 
+        # 5. 教師考題分析 (基礎統計引擎面板)
+        with gr.Group(elem_classes=["sf-card"]):
+            gr.HTML("""
+            <div class="sf-card-header" style="margin-bottom: 12px;">
+                <h3 class="sf-card-title">📈 教師出題風格與題型基礎統計分析</h3>
+                <span style="font-size: 12px; color: #2563EB; font-weight: 600;">依「科目＋授課教師」獨立歸類</span>
+            </div>
+            <p style="margin: 0 0 12px 0; font-size: 13px; color: #64748B;">
+                選取「科目與授課教師」主群組，並可結合「學年度」與「考試類型」進行精準交叉統計。系統將分析出題題型佔比、配分比重、頁面分布，並提供<b>完整題目明細反查</b>！
+            </p>
+            """)
+
+            # 初始群組選項
+            initial_groups = AnalysisService.get_subject_teacher_groups()
+            initial_group_choices = [g["label"] for g in initial_groups]
+            default_group = initial_group_choices[0] if initial_group_choices else None
+
+            # 初始學年度與類型篩選清單
+            init_years = ["全部學年度"]
+            init_types = ["全部考試類型"]
+            if initial_groups:
+                first_g = initial_groups[0]
+                opts = AnalysisService.get_filter_options(first_g["subject"], first_g["teacher"])
+                init_years = opts["years"]
+                init_types = opts["exam_types"]
+
+            with gr.Row():
+                analysis_group_dropdown = gr.Dropdown(
+                    label="選擇分析目標 (科目 - 授課教師) *",
+                    choices=initial_group_choices,
+                    value=default_group,
+                    interactive=True,
+                    scale=4
+                )
+                analysis_year_dropdown = gr.Dropdown(
+                    label="學年度篩選",
+                    choices=init_years,
+                    value="全部學年度",
+                    interactive=True,
+                    scale=2
+                )
+                analysis_type_dropdown = gr.Dropdown(
+                    label="考試類型篩選",
+                    choices=init_types,
+                    value="全部考試類型",
+                    interactive=True,
+                    scale=2
+                )
+                run_analysis_btn = gr.Button("📊 執行統計分析", variant="primary", scale=2)
+
+            # 統計結果面板
+            analysis_dashboard_html = gr.HTML(
+                value="""
+                <div style="padding: 30px; text-align: center; color: #64748B; background: #F8FAFC; border-radius: 8px; border: 1px dashed #CBD5E1;">
+                    請在上方選擇「科目 - 授課教師」並點擊「📊 執行統計分析」，系統將為您生成出題題型、配分結構與頁面分布統計。
+                </div>
+                """,
+                visible=True
+            )
+
+            # 題目明細反查追溯區塊
+            gr.HTML("""
+            <div style="margin-top: 16px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center;">
+                <div style="font-size: 14px; font-weight: 700; color: #1E293B;">🔍 統計題目明細反查清單</div>
+                <span style="font-size: 12px; color: #64748B;">點選統計數字後可反查題目原始內容與頁碼</span>
+            </div>
+            """)
+
+            with gr.Row():
+                filter_qtype_radio = gr.Radio(
+                    choices=["全部題型", "選擇題", "計算題", "是非題", "填充題", "問答題", "其他／待確認"],
+                    value="全部題型",
+                    label="依題型篩選明細",
+                    interactive=True
+                )
+
+            analysis_questions_table = gr.Dataframe(
+                headers=["題號標題", "題型", "配分", "頁碼", "來源考卷", "學年度", "題目內容摘要"],
+                datatype=["str", "str", "str", "str", "str", "str", "str"],
+                value=[],
+                interactive=False,
+                wrap=True
+            )
+
+            # 隱藏 state 儲存當前分析的所有詳細題目，供前端快速切換題型過濾
+            current_detailed_questions_state = gr.State(value=[])
+
         # ----------------- 事件處理邏輯 -----------------
+        def handle_group_change(selected_group_label):
+            """當切換『科目 - 授課教師』時，連動更新可用的學年度與考試類型下拉選單"""
+            if not selected_group_label:
+                return gr.update(choices=["全部學年度"], value="全部學年度"), gr.update(choices=["全部考試類型"], value="全部考試類型")
+
+            # 拆解 "科目 - 授課教師"
+            if " - " in selected_group_label:
+                parts = selected_group_label.split(" - ")
+                subj = parts[0].strip()
+                teacher = parts[1].strip()
+            else:
+                subj = selected_group_label
+                teacher = "未設定教師"
+
+            opts = AnalysisService.get_filter_options(subj, teacher)
+            return (
+                gr.update(choices=opts["years"], value="全部學年度"),
+                gr.update(choices=opts["exam_types"], value="全部考試類型")
+            )
+
+        def handle_run_analysis(selected_group_label, selected_year, selected_type):
+            """執行基礎統計分析，產出圖表儀表板與詳細題目明細清單"""
+            if not selected_group_label:
+                msg = """
+                <div style="padding: 20px; text-align: center; color: #991B1B; background: #FEE2E2; border-radius: 8px;">
+                    ⚠️ 請先選取要分析的「科目 - 授課教師」目標群組！
+                </div>
+                """
+                return msg, [], []
+
+            if " - " in selected_group_label:
+                parts = selected_group_label.split(" - ")
+                subj = parts[0].strip()
+                teacher = parts[1].strip()
+            else:
+                subj = selected_group_label
+                teacher = "未設定教師"
+
+            year = selected_year or "全部學年度"
+            exam_t = selected_type or "全部考試類型"
+
+            filter_desc = f"科目：{subj} | 教師：{teacher} | {year} | {exam_t}"
+            result = AnalysisService.analyze_exams(
+                subject=subj,
+                teacher=teacher,
+                selected_year=year,
+                selected_type=exam_t
+            )
+
+            if not result["success"]:
+                msg = f"""
+                <div style="padding: 20px; text-align: center; color: #92400E; background: #FEF3C7; border-radius: 8px;">
+                    ⚠️ {result.get('message', '查無考題資料')}
+                </div>
+                """
+                return msg, [], []
+
+            stats = result["stats"]
+            detailed_qs = result["questions_detail"]
+            dashboard_html = _render_analysis_dashboard_html(stats, filter_desc)
+            table_rows = _render_analysis_questions_table_data(detailed_qs, "全部題型")
+
+            return dashboard_html, table_rows, detailed_qs
+
+        def handle_filter_qtype(selected_qtype, detailed_questions):
+            """使用者點選題型單選按鈕時，即時過濾題目明細表格"""
+            if not detailed_questions:
+                return []
+            return _render_analysis_questions_table_data(detailed_questions, selected_qtype)
+
         def handle_upload(files, subject, teacher, year, exam_type):
             """處理上傳並更新列表與下拉選單"""
             if not files:
@@ -749,6 +1058,27 @@ def render_exams_page():
             fn=handle_clear,
             inputs=[],
             outputs=[file_input, subject_input, teacher_input, year_input, status_output]
+        )
+
+        # 綁定分析目標群組切換 (連動學年度與考試類型下拉)
+        analysis_group_dropdown.change(
+            fn=handle_group_change,
+            inputs=[analysis_group_dropdown],
+            outputs=[analysis_year_dropdown, analysis_type_dropdown]
+        )
+
+        # 綁定執行統計分析按鈕
+        run_analysis_btn.click(
+            fn=handle_run_analysis,
+            inputs=[analysis_group_dropdown, analysis_year_dropdown, analysis_type_dropdown],
+            outputs=[analysis_dashboard_html, analysis_questions_table, current_detailed_questions_state]
+        )
+
+        # 綁定題型篩選單選鈕 (即時過濾題目明細表格)
+        filter_qtype_radio.change(
+            fn=handle_filter_qtype,
+            inputs=[filter_qtype_radio, current_detailed_questions_state],
+            outputs=[analysis_questions_table]
         )
 
     return page_container
