@@ -258,6 +258,7 @@ def render_exams_page():
             # 構建原始考卷預覽 HTML
             if ext == ".pdf":
                 encoded_path = file_path.replace("\\", "/")
+                # Gradio 6.x 中，靜態檔案端點為 /gradio_api/file=
                 pdf_preview_content = f"""
                 <div style="width: 100%; border-radius: 8px; overflow: hidden; border: 1px solid #CBD5E1; background: #525659;">
                     <div style="padding: 8px 14px; background: #1E293B; color: #F8FAFC; font-size: 13px; display: flex; justify-content: space-between; align-items: center;">
@@ -265,7 +266,7 @@ def render_exams_page():
                         <span style="font-size: 12px; color: #94A3B8;">支援原生翻頁、縮放與跳頁</span>
                     </div>
                     <iframe 
-                        src="/file={encoded_path}#view=FitH" 
+                        src="/gradio_api/file={encoded_path}#view=FitH" 
                         width="100%" 
                         height="650px" 
                         style="border: none; display: block;"
