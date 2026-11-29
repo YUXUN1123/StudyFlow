@@ -7,8 +7,9 @@
 2. 設定科目、授課教師、考試年份、考試類型
 3. 顯示目前已儲存的考題清單表格 (檔名、科目、教師、年份、類型、大小、上傳時間)
 4. 選取指定考題進行讀取與雙模式檢視：
-   - 模式一【原始考卷預覽】：PDF 使用原生 PDF Viewer 嵌入呈現（保留原排版、表格、公式與選項，支援翻頁、縮放與跳頁）
-   - 模式二【文字辨識結果】：保留 PyMuPDF / python-docx 提取之純文字，供快速檢視與後續 AI 訓練
+   - 模式一【文字辨識模式】：顯示 PyMuPDF / python-docx 提取之結構化文字，供使用者閱讀、檢查及後續 AI 分析
+   - 模式二【原始考卷預覽】：PDF 使用原生 PDF Viewer 嵌入呈現（保留原排版、表格、公式與選項，支援翻頁、縮放與跳頁）
+   - 提供 Radio 單選模式切換按鈕，使用者可隨時切換，不重新解析、共用同份選取考題
 5. 選取指定考題進行實體檔案與資料庫刪除
 6. 清晰的成功與失敗提示訊息
 """
@@ -51,7 +52,7 @@ def render_exams_page():
                 <h2 style="font-size: 20px; font-weight: 700; margin: 0; color: #0F172A;">教師考題分析 - 考題管理與檢視</h2>
             </div>
             <p style="margin: 0; font-size: 13px; color: #64748B;">
-                上傳您修習課程的歷年考古題 (支援 <b>PDF</b> 與 <b>DOCX</b> 格式)。提供<b>「原始考卷預覽」</b>（保留公式、圖表與版面，支援縮放與翻頁）與<b>「文字辨識結果」</b>雙重檢視模式。
+                上傳您修習課程的歷年考古題 (支援 <b>PDF</b> 與 <b>DOCX</b> 格式)。提供<b>「文字辨識模式」</b>（供檢視純文字、公式標註與後續 AI 分析）與<b>「原始考卷預覽」</b>（保留排版、表格與圖表，支援縮放與翻頁）兩種可隨時切換的檢視模式。
             </p>
         </div>
         """)
@@ -78,7 +79,7 @@ def render_exams_page():
                     with gr.Row():
                         subject_input = gr.Textbox(
                             label="科目名稱 *",
-                            placeholder="例如：作業系統、演算法、線性代數",
+                            placeholder="例如：作業系統、演算法、統計學",
                             interactive=True,
                             scale=3
                         )
@@ -129,12 +130,12 @@ def render_exams_page():
                 wrap=True
             )
 
-        # 3. 考題檢視與管理操作區塊 (包含雙模式 Tabs)
+        # 3. 考題檢視與管理操作區塊 (核心：單選模式切換器)
         with gr.Group(elem_classes=["sf-card"]):
             gr.HTML("""
             <div class="sf-card-header" style="margin-bottom: 12px;">
-                <h3 class="sf-card-title">🔍 考題檢視與操作</h3>
-                <span style="font-size: 12px; color: #3B82F6;">選擇下方考題，即可切換「原始排版」與「純文字辨識」</span>
+                <h3 class="sf-card-title">🔍 考題檢視與管理</h3>
+                <span style="font-size: 12px; color: #3B82F6;">選擇考題與檢視模式，隨時自由切換</span>
             </div>
             """)
 
@@ -147,34 +148,41 @@ def render_exams_page():
                 )
                 read_btn = gr.Button("📖 載入考題內容", variant="primary", scale=2)
                 delete_btn = gr.Button("🗑️ 刪除此考題", variant="stop", scale=1)
+
+            # 檢視模式切換選項
+            with gr.Row():
+                view_mode_selector = gr.Radio(
+                    choices=["文字辨識模式", "原始考卷預覽"],
+                    value="文字辨識模式",
+                    label="切換檢視模式",
+                    interactive=True
+                )
             
             # 解析狀態與中繼資訊橫幅
             parse_status_banner = gr.HTML(visible=False)
 
-            # 雙模式分頁檢視
-            with gr.Tabs():
-                # 模式一：原始考卷預覽
-                with gr.TabItem("📄 原始考卷預覽 (保留版面與排版)"):
-                    pdf_viewer_html = gr.HTML(
-                        value="""
-                        <div style="padding: 40px 20px; text-align: center; background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; color: #64748B;">
-                            <div style="font-size: 32px; margin-bottom: 8px;">📄</div>
-                            <div style="font-size: 15px; font-weight: 600; color: #334155;">尚未載入考卷</div>
-                            <div style="font-size: 13px; margin-top: 4px;">請在上方選擇一份 PDF 考題並點擊「載入考題內容」，系統將在此處呈現完整原始試卷排版。</div>
-                        </div>
-                        """,
-                        visible=True
-                    )
-                
-                # 模式二：文字辨識結果
-                with gr.TabItem("📝 文字辨識結果 (供 AI 分析與檢查)"):
-                    exam_text_display = gr.Textbox(
-                        label="提取之題目純文字",
-                        lines=14,
-                        placeholder="選取上方考題後點擊「載入考題內容」，此處將展示程式萃取的純文字內容...",
-                        interactive=False,
-                        visible=True
-                    )
+            # 檢視模式容器 1：文字辨識模式
+            with gr.Column(visible=True) as text_mode_container:
+                exam_text_display = gr.Textbox(
+                    label="考題純文字內容 (依閱讀順序排版)",
+                    lines=16,
+                    placeholder="選取上方考題後點擊「載入考題內容」，此處將展示程式萃取並重新排版後的文字內容...",
+                    interactive=False,
+                    visible=True
+                )
+
+            # 檢視模式容器 2：原始考卷預覽
+            with gr.Column(visible=False) as original_mode_container:
+                pdf_viewer_html = gr.HTML(
+                    value="""
+                    <div style="padding: 40px 20px; text-align: center; background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; color: #64748B;">
+                        <div style="font-size: 32px; margin-bottom: 8px;">📄</div>
+                        <div style="font-size: 15px; font-weight: 600; color: #334155;">尚未載入考卷</div>
+                        <div style="font-size: 13px; margin-top: 4px;">請在上方選擇一份 PDF 考題並點擊「載入考題內容」，系統將在此處呈現完整原始試卷排版。</div>
+                    </div>
+                    """,
+                    visible=True
+                )
 
         # ----------------- 事件處理邏輯 -----------------
         def handle_upload(files, subject, teacher, year, exam_type):
@@ -215,7 +223,7 @@ def render_exams_page():
                 return msg, gr.update(visible=True), rows, gr.update(choices=choices), files, subject, teacher, year
 
         def handle_read_content(record_id):
-            """讀取選定考題，並同時提供原始版面預覽與純文字結果"""
+            """讀取選定考題，同時準備好純文字結果與原始版面預覽 HTML"""
             if not record_id:
                 banner = """<div style="padding: 10px 14px; background: #FEF3C7; border: 1px solid #FCD34D; color: #92400E; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
                     ⚠️ 請先從下拉選單中選擇要讀取的考題檔案！
@@ -249,14 +257,12 @@ def render_exams_page():
 
             # 構建原始考卷預覽 HTML
             if ext == ".pdf":
-                # Gradio 支援 /file={file_path} 訪問允許路徑下的靜態檔案
-                # 使用原生 iframe PDF Viewer，支援原生翻頁、縮放與跳頁工具列
                 encoded_path = file_path.replace("\\", "/")
                 pdf_preview_content = f"""
                 <div style="width: 100%; border-radius: 8px; overflow: hidden; border: 1px solid #CBD5E1; background: #525659;">
                     <div style="padding: 8px 14px; background: #1E293B; color: #F8FAFC; font-size: 13px; display: flex; justify-content: space-between; align-items: center;">
                         <span>📑 <b>原始考卷文件：</b> {filename}</span>
-                        <span style="font-size: 12px; color: #94A3B8;">支援翻頁、縮放與列印</span>
+                        <span style="font-size: 12px; color: #94A3B8;">支援原生翻頁、縮放與跳頁</span>
                     </div>
                     <iframe 
                         src="/file={encoded_path}#view=FitH" 
@@ -264,7 +270,7 @@ def render_exams_page():
                         height="650px" 
                         style="border: none; display: block;"
                     >
-                        <p>您的瀏覽器不支援直接嵌入 PDF，請至文字辨識分頁檢視內容。</p>
+                        <p>您的瀏覽器不支援直接嵌入 PDF，請切換至「文字辨識模式」檢視內容。</p>
                     </iframe>
                 </div>
                 """
@@ -275,7 +281,7 @@ def render_exams_page():
                     <div style="font-size: 36px; margin-bottom: 8px;">📝</div>
                     <div style="font-size: 16px; font-weight: 700; color: #1E293B;">目前檔案格式為 DOCX ({filename})</div>
                     <div style="font-size: 13px; color: #64748B; margin-top: 6px; max-width: 520px; margin-left: auto; margin-right: auto; line-height: 1.6;">
-                        DOCX 格式目前保留文字預覽。請切換至隔壁的<b>「文字辨識結果」</b>分頁，即可完整查看自段落與表格中擷取之題目文字！
+                        DOCX 格式目前不提供原始版面預覽。請直接切換至<b>「文字辨識模式」</b>，即可完整閱讀與檢查自段落與表格中擷取之題目文字！
                     </div>
                 </div>
                 """
@@ -297,7 +303,7 @@ def render_exams_page():
                         🏷️ <b>類型：</b> {exam_type}
                     </div>
                     <div style="color: #6B7280; font-size: 12px; margin-top: 4px;">
-                        📊 統計資訊：已提取 <b>{char_count}</b> 個字元（{extra_info}），可切換分頁檢視原始排版或辨識純文字。
+                        📊 統計資訊：已提取 <b>{char_count}</b> 個字元（{extra_info}）。您可以自由切換下方的「文字辨識模式」或「原始考卷預覽」。
                     </div>
                 </div>"""
                 return banner, gr.update(visible=True), pdf_preview_content, result["text"]
@@ -317,6 +323,16 @@ def render_exams_page():
                     </div>
                 </div>"""
                 return banner, gr.update(visible=True), pdf_preview_content, result.get("text", "")
+
+        def handle_switch_mode(selected_mode):
+            """
+            即時切換文字辨識模式與原始預覽模式容器的 visible 屬性
+            不需重新載入檔案，共用現有資料
+            """
+            if selected_mode == "文字辨識模式":
+                return gr.update(visible=True), gr.update(visible=False)
+            else:
+                return gr.update(visible=False), gr.update(visible=True)
 
         def handle_delete(record_id):
             """處理刪除記錄並清空讀取內容"""
@@ -362,6 +378,13 @@ def render_exams_page():
             fn=handle_read_content,
             inputs=[target_dropdown],
             outputs=[parse_status_banner, parse_status_banner, pdf_viewer_html, exam_text_display]
+        )
+
+        # 綁定檢視模式切換器 (切換兩個容器的 visible 屬性)
+        view_mode_selector.change(
+            fn=handle_switch_mode,
+            inputs=[view_mode_selector],
+            outputs=[text_mode_container, original_mode_container]
         )
 
         # 綁定刪除按鈕
