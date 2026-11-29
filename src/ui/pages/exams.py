@@ -47,11 +47,11 @@ def _format_exam_table_data() -> Tuple[List[List[str]], List[Tuple[str, str]]]:
     return rows, choices
 
 def _render_questions_html(questions: List[Dict[str, Any]], stats: Dict[str, Any]) -> str:
-    """產生題目切割結果的 HTML 統計與卡片清單"""
+    """產生題目切割結果的 HTML 統計與卡片清單 (支援選擇題與計算題差別渲染)"""
     if not questions:
         return """
         <div style="padding: 30px; text-align: center; color: #64748B; background: #F8FAFC; border-radius: 8px; border: 1px dashed #CBD5E1;">
-            點擊上方「開始辨識題目」後，系統將自動解析各題題號、題型、題目內文與選項，並在此呈現結構化題目卡片。
+            點擊上方「開始辨識題目」後，系統將自動解析各題題號、題型、題目內文、子題、表格與數學公式，並在此呈現結構化題目卡片。
         </div>
         """
 
@@ -93,15 +93,19 @@ def _render_questions_html(questions: List[Dict[str, Any]], stats: Dict[str, Any
         page = q.get("page", 1)
         stem = q.get("stem", "").replace("\n", "<br>")
         options = q.get("options", [])
+        sub_questions = q.get("sub_questions", [])
+        tables = q.get("tables", [])
+        formulas = q.get("formulas", [])
+        is_calc = q_type == "計算題"
 
         # 狀態標籤樣式
-        is_review = "待確認" in confidence or q_type == "其他／待確認"
-        status_badge = f'<span class="sf-badge badge-warning">{confidence}</span>' if is_review else f'<span class="sf-badge badge-success">{confidence}</span>'
+        has_review_item = "待確認" in confidence or q_type == "其他／待確認" or q.get("formula_needs_review") or q.get("table_needs_review")
+        status_badge = f'<span class="sf-badge badge-warning">{confidence}</span>' if has_review_item else f'<span class="sf-badge badge-success">{confidence}</span>'
         type_badge = f'<span class="sf-badge badge-primary">{q_type}</span>'
 
-        # 選項渲染
+        # 區塊 1：選擇題選項 (僅選擇題顯示，計算題絕對不顯示「題目選項」標籤)
         options_html = ""
-        if options:
+        if options and not is_calc:
             opts_items = "".join([f'<li style="margin-bottom: 4px; color: #334155; font-size: 13px;">{opt}</li>' for opt in options])
             options_html = f"""
             <div style="margin-top: 10px; padding: 10px 14px; background: #F1F5F9; border-radius: 6px;">
@@ -111,6 +115,86 @@ def _render_questions_html(questions: List[Dict[str, Any]], stats: Dict[str, Any
                 </ul>
             </div>
             """
+
+        # 區塊 2：計算題子題列表 (如 (1)、(2))
+        sub_questions_html = ""
+        if sub_questions:
+            subs_items = []
+            for sub in sub_questions:
+                sub_num = sub.get("sub_number", "")
+                sub_text = sub.get("text", "")
+                sub_score = sub.get("score", "")
+                score_pill = f' <span class="sf-badge badge-primary" style="font-size: 11px; padding: 1px 6px; margin-left: 4px;">{sub_score}</span>' if sub_score else ""
+                subs_items.append(
+                    f'<li style="margin-bottom: 6px; color: #1E293B; font-size: 13px; line-height: 1.5;">'
+                    f'<strong style="color: #2563EB;">{sub_num}</strong> {sub_text}{score_pill}</li>'
+                )
+            sub_questions_html = f"""
+            <div style="margin-top: 12px; padding: 12px 14px; background: #EFF6FF; border: 1px solid #DBEAFE; border-radius: 6px;">
+                <div style="font-size: 12px; font-weight: 700; color: #1D4ED8; margin-bottom: 6px; display: flex; align-items: center; gap: 6px;">
+                    <span>📌 計算題子題：</span>
+                </div>
+                <ul style="margin: 0; padding-left: 20px;">
+                    {"".join(subs_items)}
+                </ul>
+            </div>
+            """
+
+        # 區塊 3：表格與數據結構展示
+        tables_html = ""
+        if tables:
+            for tbl in tables:
+                headers = tbl.get("headers", [])
+                rows = tbl.get("rows", [])
+                needs_tbl_review = tbl.get("needs_review", False)
+                tbl_review_badge = '<span class="sf-badge badge-warning" style="font-size: 11px; margin-left: 8px;">數據待人工確認</span>' if needs_tbl_review else '<span class="sf-badge badge-success" style="font-size: 11px; margin-left: 8px;">表格結構已解析</span>'
+
+                th_cells = "".join([f'<th style="border: 1px solid #CBD5E1; padding: 6px 10px; background: #F8FAFC; text-align: left; font-size: 12px; color: #334155;">{h}</th>' for h in headers])
+                tr_rows = []
+                for r in rows:
+                    td_cells = "".join([f'<td style="border: 1px solid #E2E8F0; padding: 6px 10px; font-size: 13px; color: #1E293B;">{cell}</td>' for cell in r])
+                    tr_rows.append(f'<tr>{td_cells}</tr>')
+
+                tables_html += f"""
+                <div style="margin-top: 12px; padding: 12px 14px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 6px;">
+                    <div style="font-size: 12px; font-weight: 700; color: #0F172A; margin-bottom: 8px; display: flex; align-items: center;">
+                        <span>📊 表格及數據：</span>
+                        {tbl_review_badge}
+                    </div>
+                    <div style="overflow-x: auto;">
+                        <table style="width: 100%; border-collapse: collapse; background: #FFFFFF; border-radius: 4px;">
+                            <thead><tr>{th_cells}</tr></thead>
+                            <tbody>{"".join(tr_rows)}</tbody>
+                        </table>
+                    </div>
+                </div>
+                """
+
+        # 區塊 4：數學公式與分段函數展示
+        formulas_html = ""
+        if formulas:
+            for fml in formulas:
+                raw_text = fml.get("raw_text", "")
+                needs_fml_review = fml.get("needs_review", False)
+                fml_badge = '<span class="sf-badge badge-warning" style="font-size: 11px; margin-left: 8px;">公式需要人工確認</span>' if needs_fml_review else '<span class="sf-badge badge-success" style="font-size: 11px; margin-left: 8px;">公式已提取</span>'
+                fml_note = f'<div style="font-size: 12px; color: #D97706; margin-top: 6px; font-weight: 500;">⚠️ {fml.get("note", "公式符號與分段排版建議對照原始考卷")}</div>' if needs_fml_review else ""
+
+                formulas_html += f"""
+                <div style="margin-top: 12px; padding: 12px 14px; background: #FEF3C7; border: 1px solid #FDE68A; border-radius: 6px;">
+                    <div style="font-size: 12px; font-weight: 700; color: #92400E; margin-bottom: 6px; display: flex; align-items: center;">
+                        <span>📐 數學公式 / 函數定義：</span>
+                        {fml_badge}
+                    </div>
+                    <pre style="margin: 0; padding: 8px 12px; background: #FFFBEB; border: 1px dashed #FCD34D; border-radius: 4px; font-family: 'Fira Code', 'Courier New', monospace; font-size: 13px; color: #78350F; white-space: pre-wrap; line-height: 1.5;">{raw_text}</pre>
+                    {fml_note}
+                </div>
+                """
+
+        stem_block = f"""
+        <div style="font-size: 14px; color: #1E293B; line-height: 1.6;">
+            {stem}
+        </div>
+        """ if stem else ""
 
         card = f"""
         <div style="padding: 16px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 12px; box-shadow: 0 1px 2px 0 rgba(0,0,0,0.03);">
@@ -124,9 +208,10 @@ def _render_questions_html(questions: List[Dict[str, Any]], stats: Dict[str, Any
                     {status_badge}
                 </div>
             </div>
-            <div style="font-size: 14px; color: #1E293B; line-height: 1.6;">
-                {stem}
-            </div>
+            {stem_block}
+            {formulas_html}
+            {tables_html}
+            {sub_questions_html}
             {options_html}
         </div>
         """

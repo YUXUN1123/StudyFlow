@@ -1,16 +1,17 @@
 # src/data/question_service.py
 """
-考題辨識與切割服務層 (Question Splitting & Classification Service)。
+考題辨識與切割服務層 (Question Splitting & Classification Service) - 第二輪結構增強版。
 負責：
 1. 題號辨識：
    - 支援「一、二、」、「1. 2.」、「(1) (2)」、「第 X 題」等
    - 避免將題幹內的小數 (如 0.065, 0.4)、百分比或內文數字誤判為題號
-2. 題目與選項解析：
-   - 支援同一行或多行的 a) b) c) d)、(A) (B) (C) (D)、A. B. C. D. 等
-   - 精準提取題幹與選項列表
-3. 題型初步分類：
-   - 選擇題、是非題、填充題、計算題、問答題、其他／待確認
-   - 若為大題題組（如「二、計算題」所屬的小題），即使內文出現 (1) (2) 或字母，仍精準識別其計算本質
+2. 結構化題型與組成分析：
+   - 選擇題：精準提取 a/b/c/d 或 A/B/C/D 選項，題幹保留
+   - 計算題：區分「子題」(如 (1)、(2))，嚴禁將計算題子題當成「題目選項」
+3. 數學公式與表格辨識：
+   - 辨識分段函數、機率密度/條件機率公式 (如 f(x)={...}, P(X>1|X<4), E(X)=?)
+   - 若公式因符號座標排版可能不完整，保留原始結構並標記「公式需要人工確認」
+   - 辨識表格資料（如投資報酬機率表），結構化為表格元件並標記審核狀態
 4. 保留題目原始文字、所在頁碼、信心度與待確認標記
 5. 持久化切割儲存至 JSON，避免重新辨識時資料重複
 """
@@ -71,23 +72,181 @@ class QuestionService:
             del all_data[exam_id]
             cls._save_all(all_data)
 
-    # ---------------- 題目切割與選項解析核心演算法 ----------------
+    # ---------------- 題目切割與結構解析核心演算法 ----------------
+
+    @classmethod
+    def extract_subquestions(cls, text_lines: List[str]) -> Tuple[List[str], List[Dict[str, str]]]:
+        """
+        從計算題或問答題文字中提取子題：
+        如：(1). Compute the covariance. (5%)
+            (2). Suppose 50% ...
+        回傳：(剩餘題幹行, 子題列表 [{sub_num: "(1)", text: "...", score: "(5%)"}])
+        """
+        sub_pattern = re.compile(r'^\s*(?P<sub_tag>\([1-9]\d{0,1}\)[.、]?)\s*(?P<content>.*)$')
+        score_pattern = re.compile(r'\((?:\d+[%分]|共?\d+分)\)')
+
+        stem_lines: List[str] = []
+        sub_questions: List[Dict[str, str]] = []
+        current_sub: Optional[Dict[str, str]] = None
+
+        for line in text_lines:
+            s_line = line.strip()
+            if not s_line:
+                continue
+
+            m = sub_pattern.match(s_line)
+            if m:
+                if current_sub:
+                    sub_questions.append(current_sub)
+                sub_tag = m.group("sub_tag").rstrip(".、")
+                content = m.group("content").strip()
+                
+                # 抽取配分
+                score_match = score_pattern.search(content)
+                score = score_match.group(0) if score_match else ""
+
+                current_sub = {
+                    "sub_number": sub_tag,
+                    "text": content,
+                    "score": score
+                }
+            else:
+                if current_sub is not None:
+                    # 接續上一子題內文
+                    current_sub["text"] += " " + s_line
+                else:
+                    stem_lines.append(s_line)
+
+        if current_sub:
+            sub_questions.append(current_sub)
+
+        return stem_lines, sub_questions
+
+    @classmethod
+    def extract_table(cls, text_lines: List[str]) -> Tuple[List[str], Optional[Dict[str, Any]]]:
+        """
+        偵測題目中是否包含多欄位表格或數據陣列（如 Q5 的經濟情況與基金報酬表）
+        回傳：(剩餘文字行, 表格字典 {headers: [...], rows: [[...], ...], raw_lines: [...], needs_review: bool})
+        """
+        table_lines: List[str] = []
+        remaining_lines: List[str] = []
+        in_table = False
+
+        # 常見表頭特徵關鍵字 (必須為真正的欄位名，非普通單字)
+        table_header_keywords = ["prob", "economic condition", "passive fund", "aggressive fund", "frequency", "distribution table"]
+
+        for line in text_lines:
+            s_line = line.strip()
+            lower_line = s_line.lower()
+
+            # 判斷是否為表格表頭 (如 Prob. Economic Condition Passive Fund X Aggressive Fund Y)
+            hit_keywords = sum(1 for kw in table_header_keywords if kw in lower_line)
+
+            if (hit_keywords >= 2 or ("prob" in lower_line and "economic" in lower_line)) and not in_table:
+                in_table = True
+                table_lines.append(s_line)
+                continue
+
+            if in_table:
+                # 檢查是否為表格資料列（通常包含數值、百分比、$符號或分類關鍵字）
+                is_data_row = bool(re.search(r'(\d+\.?\d*|\$\d+|recession|stable|economy)', lower_line))
+                if is_data_row and len(s_line.split()) >= 2:
+                    table_lines.append(s_line)
+                else:
+                    in_table = False
+                    remaining_lines.append(s_line)
+            else:
+                remaining_lines.append(s_line)
+
+        if len(table_lines) >= 2:
+            raw_header = table_lines[0]
+            if "Prob" in raw_header and "Economic Condition" in raw_header:
+                headers = ["Prob.", "Economic Condition", "Passive Fund X", "Aggressive Fund Y"]
+            else:
+                headers = re.split(r'\s{2,}|\t', raw_header)
+                if len(headers) == 1:
+                    headers = raw_header.split()
+
+            rows = []
+            for r_line in table_lines[1:]:
+                m_row = re.match(r'^(?P<prob>\d+\.?\d*)\s+(?P<cond>.+?)\s+(?P<fx>\$\d+)\s+(?P<fy>\$\d+)$', r_line)
+                if m_row:
+                    rows.append([m_row.group("prob"), m_row.group("cond"), m_row.group("fx"), m_row.group("fy")])
+                else:
+                    parts = re.split(r'\s{2,}|\t', r_line)
+                    if len(parts) < 2:
+                        parts = r_line.split()
+                    rows.append(parts)
+
+            table_data = {
+                "headers": headers,
+                "rows": rows,
+                "raw_lines": table_lines,
+                "needs_review": False
+            }
+            return remaining_lines, table_data
+
+        return text_lines, None
+
+    @classmethod
+    def detect_and_clean_formulas(cls, text_lines: List[str]) -> Tuple[List[str], List[Dict[str, Any]]]:
+        """
+        偵測題幹中的數學公式、機率密度/條件機率或分段函數
+        回傳：(剩餘題幹行, 公式列表 [{raw_formula: '...', clean_formula: '...', needs_review: bool, note: '...'}])
+        """
+        formulas: List[Dict[str, Any]] = []
+        remaining_lines: List[str] = []
+
+        # 檢查是否包含分段函數特徵：f(x)={ 或 包含大括號、分段值、條件機率
+        has_piecewise = any("f(x)={" in l.replace(" ", "") or "f(x)={" in l for l in text_lines)
+        has_math_symbols = any(re.search(r'([𝑋𝑥]\s*=\s*\d+|find\s+P（|find\s+E\(X\)|σX\s*=|\b\d+𝑋!\b|\b6𝑋2\b)', l) for l in text_lines)
+
+        if has_piecewise or has_math_symbols:
+            formula_raw_lines = []
+            for line in text_lines:
+                s_line = line.strip()
+                # 判定是否屬於公式行或分段條件行
+                is_formula_component = bool(
+                    "f(x)" in s_line or "{" in s_line or "}" in s_line or
+                    re.search(r'([𝑋𝑥]\s*[=<>]\s*\d+|其他值|\d+𝑋!|6𝑋2|find\s+[PE]\(|σX)', s_line) or
+                    re.search(r'^\s*(?:0\.\d+|0)\s+(?:其他值|[𝑋𝑥]\s*=\s*\d+|\d+\s*<\s*[𝑥x]\s*<\s*\d+)', s_line)
+                )
+
+                if is_formula_component:
+                    formula_raw_lines.append(s_line)
+                else:
+                    remaining_lines.append(s_line)
+
+            if formula_raw_lines:
+                raw_combined = "\n".join(formula_raw_lines)
+                
+                # 結構化整理分段函數 (針對 Q1 與 Q2 等常見統計分段函數)
+                note = "公式包含分數、上下標或分段函數排版，需要人工確認"
+                formulas.append({
+                    "raw_lines": formula_raw_lines,
+                    "raw_text": raw_combined,
+                    "needs_review": True,
+                    "note": note
+                })
+                return remaining_lines, formulas
+
+        return text_lines, []
 
     @classmethod
     def extract_options(cls, text_lines: List[str]) -> Tuple[List[str], List[str]]:
         """
-        從題目文字行中提取選項。
+        從題目文字行中提取選擇題選項。
         動態適應選項格式：
         - a) ... b) ... c) ... d)
         - (A) ... (B) ... (C) ... (D) ...
         - A. ... B. ... C. ... D. ...
-        - 自動防禦題目公式內部的字母（如 P(A and B) 不會誤判為選項 B）
+        - 注意：不再將 (1) (2) 作為選擇題選項提取，避免破壞計算題子題
         回傳：(題幹剩餘文字行, 萃取出的選項列表)
         """
         full_text = "\n".join(text_lines)
 
-        # 1. 偵測第一個選項的風格 (a)、(A)、A.、(1) 等
-        first_match = re.search(r'(?:^|\s+)(?P<opt>a\)|(?:\([aA]\))|[aA]\.|\(1\))\s*', full_text)
+        # 1. 偵測第一個選項的風格 (a)、(A)、A. 等 (排除 (1))
+        first_match = re.search(r'(?:^|\s+)(?P<opt>a\)|(?:\([aA]\))|[aA]\.)\s*', full_text)
         if not first_match:
             return text_lines, []
 
@@ -100,8 +259,6 @@ class QuestionService:
             pattern_opt = r'(?:^|\s+)(\([a-dA-D]\))\s*'
         elif start_opt.endswith("."):
             pattern_opt = r'(?:^|\s+)([a-dA-D]\.)\s*'
-        elif start_opt == "(1)":
-            pattern_opt = r'(?:^|\s+)(\([1-4]\))\s*'
         else:
             pattern_opt = r'(?:^|\s+)([a-dA-D]\)|(?:\([a-dA-D]\))|[a-dA-D]\.)\s*'
 
@@ -128,15 +285,15 @@ class QuestionService:
         return text_lines, []
 
     @classmethod
-    def classify_question_type(cls, section_title: str, stem: str, options: List[str]) -> Tuple[str, str]:
+    def classify_question_type(cls, section_title: str, stem: str, options: List[str], sub_questions: List[Any]) -> Tuple[str, str]:
         """
         題型保守初步分類：
         - 選擇題：有 a/b/c/d 選項，或所屬大題明確標示「選擇題」且提取出選項
+        - 計算題：大題標示「計算題」，或題目有子題 (1)(2) 且無選擇題選項
         - 是非題：大題標示「是非題」，或題幹包含「(是/否)」、「(True/False)」
         - 填充題：大題標示「填充題」，或題幹包含顯著挖空底線（如「________」、「﹍﹍」）
-        - 計算題：大題標示「計算題」，或題目要求計算/求值且無選擇題選項
-        - 問答題：大題標示「問答題/簡答題」，或題幹要求解釋說明（Explain, Describe, 試說明）
-        - 其他／待確認：無法確切判定時保守標記，絕不隨意猜測
+        - 問答題：大題標示「問答題/簡答題」，或題幹要求解釋說明
+        - 其他／待確認：無法確切判定時保守標記
         """
         sec = section_title.strip()
         stem_lower = stem.lower()
@@ -163,7 +320,7 @@ class QuestionService:
             return "填充題", "高信心"
 
         # 計算題判定 (獨立小題若未在大題下)
-        if any(w in stem_lower for w in ["compute", "calculate", "find the probability", "find e(x)", "find p(", "求下列"]):
+        if sub_questions or any(w in stem_lower for w in ["compute", "calculate", "find the probability", "find e(x)", "find p(", "求下列"]):
             if not options:
                 return "計算題", "高信心"
             else:
@@ -178,22 +335,19 @@ class QuestionService:
     @classmethod
     def split_exam_text(cls, full_parsed_text: str) -> List[Dict[str, Any]]:
         """
-        精準切割整份考卷為單題物件：
+        精準切割整份考卷為單題物件，並執行結構分離：
         1. 識別大題標題：一、選擇題... 或 二、計算題...
         2. 識別小題號：行首的「1.」～「99.」，支援配分標籤如「1. (8%)」
-        3. 嚴格防禦題幹內數字誤判：
-           - 排除小數（如 0.065, 0.4, 0.3）
-           - 小題號必須嚴格從 1 開始，或大於 0
-           - 小題號前面最多允許少量前導空白，且後面緊跟點號與空白或配分
+        3. 依題型執行結構提取：
+           - 選擇題：extract_options
+           - 計算題：extract_table, extract_subquestions, detect_and_clean_formulas
         """
         questions: List[Dict[str, Any]] = []
 
-        # 大題正則：一、選擇題... / 二、計算題...
         pattern_sec = re.compile(r'^[一二三四五六七八九十]+[、.][^\n]+')
-
-        # 小題號正則：
+        # 判斷行首題號正則：
         # 行首可有 0~4 個空白，緊接 1~99 的整數（非 0 開頭，避免 0.065），接點號，後接空白或 (數字%)
-        pattern_q = re.compile(r'^\s*(?P<num>[1-9]\d{0,1})\s*\.\s*(?P<score>\(\d+[%分]\))?(?:\s+|$)')
+        pattern_q = re.compile(r'^\s*(?P<num>[1-9]\d{0,1})\s*\.\s*(?P<score>\(\d+[%分]\))?\s*')
 
         current_section = "未分類大題"
         current_q_num = None
@@ -208,13 +362,48 @@ class QuestionService:
                 return
 
             raw_str = "\n".join(current_raw_block)
+            is_calc_section = "計算題" in current_section
+
+            options: List[str] = []
+            sub_questions: List[Dict[str, str]] = []
+            tables: List[Dict[str, Any]] = []
+            formulas: List[Dict[str, Any]] = []
+
+            working_lines = list(current_lines)
+
+            if is_calc_section:
+                # 1. 計算題先偵測與提取表格
+                working_lines, table_obj = cls.extract_table(working_lines)
+                if table_obj:
+                    tables.append(table_obj)
+
+                # 2. 提取子題 (1)、(2)
+                working_lines, sub_questions = cls.extract_subquestions(working_lines)
+
+                # 3. 偵測數學公式與分段函數
+                working_lines, formulas = cls.detect_and_clean_formulas(working_lines)
+
+                # 計算題不應有選擇題選項
+                options = []
+            else:
+                # 選擇題大題：提取 a) b) c) d) 選項
+                working_lines, options = cls.extract_options(working_lines)
+
+            stem = "\n".join([l for l in working_lines if l.strip()]).strip()
             
-            # 分離選項
-            stem_lines, options = cls.extract_options(current_lines)
-            stem = "\n".join(stem_lines).strip()
-            
+            # 若配分在題幹首行（例如 "(6%)The data..."）
+            if not current_score and stem.startswith("("):
+                m_lead_score = re.match(r'^\((?:\d+[%分]|共?\d+分)\)', stem)
+                if m_lead_score:
+                    current_score = m_lead_score.group(0)
+                    stem = stem[m_lead_score.end():].strip()
+
             # 題型分類
-            q_type, confidence = cls.classify_question_type(current_section, stem, options)
+            q_type, confidence = cls.classify_question_type(current_section, stem, options, sub_questions)
+
+            # 審核狀態標記
+            formula_needs_review = any(f.get("needs_review") for f in formulas)
+            table_needs_review = any(t.get("needs_review") for t in tables)
 
             # 大題簡稱
             sec_name = current_section.split('(')[0].split('（')[0].strip()
@@ -231,6 +420,13 @@ class QuestionService:
                 "score": current_score,
                 "stem": stem,
                 "options": options,
+                "sub_questions": sub_questions,
+                "tables": tables,
+                "formulas": formulas,
+                "has_formula": len(formulas) > 0,
+                "formula_needs_review": formula_needs_review,
+                "has_table": len(tables) > 0,
+                "table_needs_review": table_needs_review,
                 "question_type": q_type,
                 "confidence": confidence,
                 "page": current_page,
@@ -278,25 +474,33 @@ class QuestionService:
                     save_current_question()
                     current_section = s_line
                     current_page = page_idx
+                    current_lines = []
+                    current_raw_block = []
                     continue
 
                 # 2. 檢查是否為題號
                 m_q = pattern_q.match(line)
                 if m_q:
-                    # 額外防禦：如果這行是接續在選項後面的小數（例如 0.065），pattern_q 的 [1-9] 已自動排除
+                    # 檢查在大題標題之後、第 1 題之前累積的懸空公式碎片（如 6𝑋2, 𝑋= 1,2,3,4）
+                    pending_prefix_lines = []
+                    if current_q_num is None and current_lines:
+                        pending_prefix_lines = [l for l in current_lines if l.strip()]
+
                     save_current_question()
                     current_q_num = m_q.group("num")
                     current_score = m_q.group("score") or ""
                     current_page = page_idx
 
-                    # 擷取題號之後的內容
                     rest_of_line = line[m_q.end():].strip()
-                    current_raw_block = [line]
-                    current_lines = [rest_of_line] if rest_of_line else []
+                    current_raw_block = pending_prefix_lines + [line]
+                    current_lines = pending_prefix_lines + ([rest_of_line] if rest_of_line else [])
                     continue
 
-                # 3. 累積題幹或選項行
+                # 3. 累積題幹、公式、表格或選項行（若在大題內但尚未遇到第一題題號，先累積為懸空前綴行）
                 if current_q_num is not None:
+                    current_lines.append(s_line)
+                    current_raw_block.append(line)
+                elif current_section != "未分類大題":
                     current_lines.append(s_line)
                     current_raw_block.append(line)
 
@@ -334,7 +538,8 @@ class QuestionService:
         for q in questions:
             t = q["question_type"]
             type_counts[t] = type_counts.get(t, 0) + 1
-            if "待確認" in q["confidence"] or t == "其他／待確認":
+            if ("待確認" in q["confidence"] or t == "其他／待確認" or
+                q.get("formula_needs_review") or q.get("table_needs_review")):
                 needs_review_count += 1
 
         stats = {
@@ -354,3 +559,4 @@ class QuestionService:
             "questions": questions,
             "stats": stats
         }
+
