@@ -1,2 +1,4 @@
-# StudyFlow 第一階段核心基礎套件
+# StudyFlow 核心套件
 gradio>=5.0.0
+PyMuPDF>=1.23.0
+python-docx>=1.0.0
