@@ -1,0 +1,2 @@
+# StudyFlow 第一階段核心基礎套件
+gradio>=5.0.0

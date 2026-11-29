@@ -1,0 +1,28 @@
+# Python 虛擬環境
+.venv/
+venv/
+ENV/
+env/
+
+# Python 快取與暫存檔
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+
+# 環境變數與機密資訊
+.env
+*.env.local
+
+# 資料庫與本機暫存資料
+*.sqlite3
+*.db
+/data/local/
+
+# IDE 與編輯器暫存檔
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
