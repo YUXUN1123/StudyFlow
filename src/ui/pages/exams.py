@@ -24,6 +24,7 @@ from src.data.exam_service import ExamService
 from src.data.parser_service import DocumentParserService
 from src.data.question_service import QuestionService
 from src.data.analysis_service import AnalysisService
+from src.data.ai_analysis_service import AIAnalysisService
 
 def _format_exam_table_data() -> Tuple[List[List[str]], List[Tuple[str, str]]]:
     """將現有考題轉為 Dataframe 表格展示格式與 Dropdown 選單項目"""
@@ -392,6 +393,206 @@ def _render_analysis_questions_table_data(questions_detail: List[Dict[str, Any]]
         ])
     return rows
 
+def _render_ai_analysis_html(ai_data: Dict[str, Any], filter_desc: str) -> str:
+    """產生 AI 考點、重要公式、專有名詞與出題方式分析的 HTML 介面"""
+    if not ai_data:
+        return """
+        <div style="padding: 30px; text-align: center; color: #64748B; background: #F8FAFC; border-radius: 8px; border: 1px dashed #CBD5E1;">
+            💡 尚未執行 AI 考點分析。請在下方點擊「🤖 啟動 AI 考點與出題風格深度分析」。
+        </div>
+        """
+
+    engine = ai_data.get("engine", "AI 統計分析引擎")
+    api_notice = ai_data.get("api_notice", "")
+    notice = ai_data.get("data_sufficiency_notice", {})
+    knowledge_points = ai_data.get("knowledge_points", [])
+    important_formulas = ai_data.get("important_formulas", [])
+    key_terms = ai_data.get("key_terms", [])
+    question_methods = ai_data.get("question_methods", [])
+
+    # 1. 引擎與資料充足度警告橫幅
+    notice_text = notice.get("notice_text", "")
+    notice_badge = notice.get("notice_badge", "試卷分析")
+    
+    api_alert_html = f"""
+    <div style="padding: 8px 12px; background: #F1F5F9; border-left: 4px solid #64748B; border-radius: 4px; font-size: 12px; color: #475569; margin-bottom: 12px;">
+        ⚙️ <b>分析引擎狀態：</b> {api_notice}
+    </div>
+    """ if api_notice else ""
+
+    notice_box = f"""
+    <div style="padding: 12px 16px; background: #FFFBEB; border: 1px solid #FCD34D; border-radius: 8px; margin-bottom: 16px;">
+        <div style="display: flex; align-items: center; gap: 8px; margin-bottom: 4px;">
+            <span class="sf-badge badge-warning" style="font-size: 11px;">{notice_badge}</span>
+            <span style="font-size: 13px; font-weight: 700; color: #92400E;">資料充足度與教師偏好評估說明</span>
+        </div>
+        <div style="font-size: 12px; color: #B45309; line-height: 1.5;">
+            {notice_text}
+        </div>
+    </div>
+    """
+
+    # 2. 常考知識點卡片清單
+    kp_cards = []
+    for kp in knowledge_points:
+        name = kp.get("name", "")
+        desc = kp.get("description", "")
+        freq = kp.get("frequency", 0)
+        qs = kp.get("questions", [])
+        reasoning = kp.get("reasoning", "")
+
+        q_badges = "".join([
+            f'<span style="padding: 2px 8px; background: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 4px; font-size: 11px; color: #1D4ED8; margin-right: 4px; margin-bottom: 4px; display: inline-block;" title="{q.get("stem_preview", "")}">{q.get("display_number")} (p.{q.get("page")})</span>'
+            for q in qs
+        ])
+
+        kp_cards.append(f"""
+        <div style="padding: 12px 14px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 10px; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                <span style="font-size: 14px; font-weight: 700; color: #1E293B;">📌 {name}</span>
+                <span class="sf-badge badge-primary" style="font-size: 11px;">出現 {freq} 題</span>
+            </div>
+            <div style="font-size: 12px; color: #64748B; margin-bottom: 6px;">{desc}</div>
+            <div style="font-size: 12px; color: #334155; margin-bottom: 8px;">
+                <b>💡 判定依據：</b> <span style="color: #475569;">{reasoning}</span>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px;">
+                <span style="font-size: 11px; font-weight: 600; color: #64748B;">涵蓋題目：</span>
+                {q_badges}
+            </div>
+        </div>
+        """)
+
+    # 3. 重要公式清單
+    fml_cards = []
+    for f in important_formulas:
+        name = f.get("name", "")
+        formula = f.get("formula", "")
+        purpose = f.get("purpose", "")
+        freq = f.get("frequency", 0)
+        qs = f.get("questions", [])
+
+        q_badges = "".join([
+            f'<span style="padding: 2px 8px; background: #FEF3C7; border: 1px solid #FDE68A; border-radius: 4px; font-size: 11px; color: #92400E; margin-right: 4px; margin-bottom: 4px; display: inline-block;">{q.get("display_number")} (p.{q.get("page")})</span>'
+            for q in qs
+        ])
+
+        fml_cards.append(f"""
+        <div style="padding: 12px 14px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 10px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                <span style="font-size: 14px; font-weight: 700; color: #92400E;">📐 {name}</span>
+                <span class="sf-badge badge-warning" style="font-size: 11px;">應用 {freq} 題</span>
+            </div>
+            <div style="padding: 6px 10px; background: #FFFBEB; border: 1px dashed #FCD34D; border-radius: 4px; font-family: 'Fira Code', monospace; font-size: 12px; color: #78350F; margin-bottom: 6px;">
+                {formula}
+            </div>
+            <div style="font-size: 12px; color: #475569; margin-bottom: 6px;"><b>用途說明：</b> {purpose}</div>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px;">
+                <span style="font-size: 11px; font-weight: 600; color: #64748B;">關聯題目：</span>
+                {q_badges}
+            </div>
+        </div>
+        """)
+
+    # 4. 專有名詞清單
+    term_cards = []
+    for t in key_terms:
+        term = t.get("term", "")
+        meaning = t.get("meaning", "")
+        freq = t.get("frequency", 0)
+        qs = t.get("questions", [])
+
+        q_badges = "".join([
+            f'<span style="padding: 2px 8px; background: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 4px; font-size: 11px; color: #334155; margin-right: 4px; margin-bottom: 4px; display: inline-block;">{q.get("display_number")}</span>'
+            for q in qs
+        ])
+
+        term_cards.append(f"""
+        <div style="padding: 10px 12px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; margin-bottom: 8px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                <span style="font-size: 13px; font-weight: 700; color: #0F172A;">📖 {term}</span>
+                <span class="sf-badge badge-neutral" style="font-size: 10px;">現身 {freq} 題</span>
+            </div>
+            <div style="font-size: 12px; color: #475569; margin-bottom: 6px;">{meaning}</div>
+            <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px;">
+                <span style="font-size: 11px; font-weight: 600; color: #94A3B8;">出處：</span>
+                {q_badges}
+            </div>
+        </div>
+        """)
+
+    # 5. 出題方式評估
+    method_bars = []
+    color_map = {
+        "觀念理解": "#3B82F6",
+        "公式計算": "#8B5CF6",
+        "情境應用": "#10B981",
+        "圖表判讀": "#F59E0B",
+        "跨觀念整合": "#EF4444"
+    }
+
+    for m in question_methods:
+        name = m.get("method_name", "")
+        desc = m.get("description", "")
+        cnt = m.get("count", 0)
+        pct = m.get("percentage", 0.0)
+        short_name = name.split()[0]
+        c = color_map.get(short_name, "#2563EB")
+
+        method_bars.append(f"""
+        <div style="margin-bottom: 12px;">
+            <div style="display: flex; justify-content: space-between; font-size: 13px; margin-bottom: 4px;">
+                <span style="font-weight: 600; color: #334155;">{name}</span>
+                <span style="font-weight: 700; color: #0F172A;">{cnt} 題 ({pct}%)</span>
+            </div>
+            <div style="width: 100%; background: #E2E8F0; border-radius: 999px; height: 8px; overflow: hidden; margin-bottom: 4px;">
+                <div style="width: {pct}%; background: {c}; height: 100%; border-radius: 999px;"></div>
+            </div>
+            <div style="font-size: 11px; color: #64748B;">{desc}</div>
+        </div>
+        """)
+
+    return f"""
+    <div style="padding: 18px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 16px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #F1F5F9; padding-bottom: 12px; margin-bottom: 14px; flex-wrap: wrap; gap: 8px;">
+            <div>
+                <span style="font-size: 16px; font-weight: 700; color: #0F172A;">🤖 AI 考點與出題型態深度解構</span>
+                <span style="font-size: 12px; color: #64748B; margin-left: 8px;">({filter_desc})</span>
+            </div>
+            <div>
+                <span class="sf-badge badge-primary">{engine}</span>
+            </div>
+        </div>
+
+        {api_alert_html}
+        {notice_box}
+
+        <!-- 區塊 1：出題方式分佈 -->
+        <div style="padding: 14px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 16px;">
+            <div style="font-size: 14px; font-weight: 700; color: #1E293B; margin-bottom: 10px;">🎯 出題導向與思維題型佔比</div>
+            {"".join(method_bars)}
+        </div>
+
+        <!-- 區塊 2：常考知識點與重要公式 -->
+        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 16px;">
+            <div>
+                <div style="font-size: 14px; font-weight: 700; color: #1E293B; margin-bottom: 10px;">📚 常考核心知識點清單 (具題目溯源)</div>
+                {"".join(kp_cards)}
+            </div>
+            <div>
+                <div style="font-size: 14px; font-weight: 700; color: #92400E; margin-bottom: 10px;">📐 重要解題公式與模型規範</div>
+                {"".join(fml_cards)}
+            </div>
+        </div>
+
+        <!-- 區塊 3：重要專有名詞概念 -->
+        <div style="padding: 14px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px;">
+            <div style="font-size: 14px; font-weight: 700; color: #1E293B; margin-bottom: 10px;">📖 考卷出現之核心專有名詞與意義</div>
+            {"".join(term_cards)}
+        </div>
+    </div>
+    """
+
 def render_exams_page():
     """渲染教師考題分析中的『考題上傳、管理、檢視與題目切割』頁面"""
     with gr.Column(visible=False) as page_container:
@@ -663,6 +864,37 @@ def render_exams_page():
             # 隱藏 state 儲存當前分析的所有詳細題目，供前端快速切換題型過濾
             current_detailed_questions_state = gr.State(value=[])
 
+        # 6. AI 考點與出題型態深度分析 (Phase 2A)
+        with gr.Group(elem_classes=["sf-card"]):
+            gr.HTML("""
+            <div class="sf-card-header" style="margin-bottom: 12px;">
+                <h3 class="sf-card-title">🤖 AI 考點與教師出題風格深度分析</h3>
+                <span style="font-size: 12px; color: #7C3AED; font-weight: 600;">Phase 2A • 題目溯源與考點解構</span>
+            </div>
+            <p style="margin: 0 0 12px 0; font-size: 13px; color: #64748B;">
+                針對上方選定的考題群組進行進階解構：辨識<b>常考知識點</b>、<b>重要公式</b>、<b>專有名詞</b>與<b>出題思維題型</b>。
+                所有分析結果均直接對應原始考卷題號與頁碼，絕不捏造結論。支援可選的 Gemini API Key 輸入或自動本地分析降級。
+            </p>
+            """)
+
+            with gr.Row():
+                ai_api_key_input = gr.Textbox(
+                    label="Gemini API Key (可選填，留空自動使用環境變數或平滑降級為本機規則引擎)",
+                    placeholder="例如：AIzaSy...",
+                    type="password",
+                    scale=4
+                )
+                run_ai_btn = gr.Button("🤖 啟動 AI 考點與出題風格分析", variant="primary", scale=2)
+
+            ai_analysis_dashboard_html = gr.HTML(
+                value="""
+                <div style="padding: 30px; text-align: center; color: #64748B; background: #F8FAFC; border-radius: 8px; border: 1px dashed #CBD5E1;">
+                    點擊上方「🤖 啟動 AI 考點與出題風格分析」，系統將分析目前選定考卷的常考知識點、重要公式、專有名詞與出題型態。
+                </div>
+                """,
+                visible=True
+            )
+
         # ----------------- 事件處理邏輯 -----------------
         def handle_group_change(selected_group_label):
             """當切換『科目 - 授課教師』時，連動更新可用的學年度與考試類型下拉選單"""
@@ -733,6 +965,67 @@ def render_exams_page():
             if not detailed_questions:
                 return []
             return _render_analysis_questions_table_data(detailed_questions, selected_qtype)
+
+        def handle_run_ai_analysis(selected_group_label, selected_year, selected_type, api_key):
+            """觸發 AI 考點、公式、專有名詞與出題方式深度分析"""
+            if not selected_group_label:
+                msg = """
+                <div style="padding: 20px; text-align: center; color: #991B1B; background: #FEE2E2; border-radius: 8px;">
+                    ⚠️ 請先選取要分析的「科目 - 授課教師」目標群組！
+                </div>
+                """
+                return msg
+
+            if " - " in selected_group_label:
+                parts = selected_group_label.split(" - ")
+                subj = parts[0].strip()
+                teacher = parts[1].strip()
+            else:
+                subj = selected_group_label
+                teacher = "未設定教師"
+
+            year = selected_year or "全部學年度"
+            exam_t = selected_type or "全部考試類型"
+
+            # 取得基礎統計題目資料
+            res = AnalysisService.analyze_exams(
+                subject=subj,
+                teacher=teacher,
+                selected_year=year,
+                selected_type=exam_t
+            )
+
+            if not res["success"] or not res["questions_detail"]:
+                msg = f"""
+                <div style="padding: 20px; text-align: center; color: #92400E; background: #FEF3C7; border-radius: 8px;">
+                    ⚠️ 該篩選條件下查無題目資料，請先確認是否已執行「✂️ 開始辨識題目」！
+                </div>
+                """
+                return msg
+
+            detailed_qs = res["questions_detail"]
+            exam_count = res["stats"].get("exam_count", 1)
+
+            # 執行 AI 分析
+            ai_res = AIAnalysisService.analyze_exam_ai(
+                subject=subj,
+                teacher=teacher,
+                year=year,
+                exam_type=exam_t,
+                questions=detailed_qs,
+                exam_count=exam_count,
+                api_key=api_key
+            )
+
+            filter_desc = f"科目：{subj} | 教師：{teacher} | {year} | {exam_t}"
+            if ai_res["success"]:
+                return _render_ai_analysis_html(ai_res["data"], filter_desc)
+            else:
+                return f"""
+                <div style="padding: 20px; text-align: center; color: #991B1B; background: #FEE2E2; border-radius: 8px;">
+                    ❌ 分析失敗：{ai_res.get('message', '未知錯誤')}
+                </div>
+                """
 
         def handle_upload(files, subject, teacher, year, exam_type):
             """處理上傳並更新列表與下拉選單"""
@@ -1079,6 +1372,13 @@ def render_exams_page():
             fn=handle_filter_qtype,
             inputs=[filter_qtype_radio, current_detailed_questions_state],
             outputs=[analysis_questions_table]
+        )
+
+        # 綁定啟動 AI 考點分析按鈕
+        run_ai_btn.click(
+            fn=handle_run_ai_analysis,
+            inputs=[analysis_group_dropdown, analysis_year_dropdown, analysis_type_dropdown, ai_api_key_input],
+            outputs=[ai_analysis_dashboard_html]
         )
 
     return page_container
