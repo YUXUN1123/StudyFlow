@@ -9,7 +9,7 @@ StudyFlow - AI 個人化學習管理平台
 3. 綁定頁面切換邏輯
 """
 import gradio as gr
-from src.config import APP_TITLE, APP_SUBTITLE, NAVIGATION_PAGES
+from src.config import APP_TITLE, APP_SUBTITLE, NAVIGATION_PAGES, EXAM_UPLOADS_DIR
 from src.ui.styles import CUSTOM_CSS
 from src.ui.components.sidebar import create_sidebar
 from src.ui.pages.home import render_home_page
@@ -74,5 +74,6 @@ if __name__ == "__main__":
         share=False,
         show_error=True,
         theme=theme,
-        css=CUSTOM_CSS
+        css=CUSTOM_CSS,
+        allowed_paths=[EXAM_UPLOADS_DIR]
     )

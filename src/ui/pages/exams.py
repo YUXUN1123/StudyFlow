@@ -1,16 +1,18 @@
 # src/ui/pages/exams.py
 """
-教師考題分析 - 「考題上傳與管理」介面模組。
+教師考題分析 - 「考題上傳、管理與雙模式檢視」介面模組。
 
 功能包含：
 1. 批量上傳 PDF / DOCX 考題
 2. 設定科目、授課教師、考試年份、考試類型
 3. 顯示目前已儲存的考題清單表格 (檔名、科目、教師、年份、類型、大小、上傳時間)
-4. 選取指定考題進行「考題內容讀取與文字預覽」(支援 PyMuPDF 與 python-docx)
-5. 顯示檔案名稱、科目、年份、讀取狀態與結構化文字
-6. 選取指定考題進行實體檔案與資料庫刪除
-7. 清晰的成功與失敗提示訊息
+4. 選取指定考題進行讀取與雙模式檢視：
+   - 模式一【原始考卷預覽】：PDF 使用原生 PDF Viewer 嵌入呈現（保留原排版、表格、公式與選項，支援翻頁、縮放與跳頁）
+   - 模式二【文字辨識結果】：保留 PyMuPDF / python-docx 提取之純文字，供快速檢視與後續 AI 訓練
+5. 選取指定考題進行實體檔案與資料庫刪除
+6. 清晰的成功與失敗提示訊息
 """
+import os
 import gradio as gr
 from typing import List, Tuple
 from src.data.exam_service import ExamService
@@ -46,10 +48,10 @@ def render_exams_page():
         <div class="sf-card" style="margin-bottom: 16px;">
             <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 6px;">
                 <span class="sf-badge badge-primary" style="font-size: 13px;">核心功能</span>
-                <h2 style="font-size: 20px; font-weight: 700; margin: 0; color: #0F172A;">教師考題分析 - 考題上傳與內容讀取</h2>
+                <h2 style="font-size: 20px; font-weight: 700; margin: 0; color: #0F172A;">教師考題分析 - 考題管理與檢視</h2>
             </div>
             <p style="margin: 0; font-size: 13px; color: #64748B;">
-                上傳您修習課程的歷年考古題 (支援 <b>PDF</b> 與 <b>DOCX</b> 格式)。您可以隨時點選已儲存的考題並「讀取考題內容」，確認系統是否精準擷取考題文字與題型結構。
+                上傳您修習課程的歷年考古題 (支援 <b>PDF</b> 與 <b>DOCX</b> 格式)。提供<b>「原始考卷預覽」</b>（保留公式、圖表與版面，支援縮放與翻頁）與<b>「文字辨識結果」</b>雙重檢視模式。
             </p>
         </div>
         """)
@@ -127,12 +129,12 @@ def render_exams_page():
                 wrap=True
             )
 
-        # 3. 考題內容讀取與管理操作區塊 (核心新增)
+        # 3. 考題檢視與管理操作區塊 (包含雙模式 Tabs)
         with gr.Group(elem_classes=["sf-card"]):
             gr.HTML("""
             <div class="sf-card-header" style="margin-bottom: 12px;">
-                <h3 class="sf-card-title">🔍 考題操作：內容讀取與檔案管理</h3>
-                <span style="font-size: 12px; color: #3B82F6;">選擇下方考題進行文字解析或刪除</span>
+                <h3 class="sf-card-title">🔍 考題檢視與操作</h3>
+                <span style="font-size: 12px; color: #3B82F6;">選擇下方考題，即可切換「原始排版」與「純文字辨識」</span>
             </div>
             """)
 
@@ -143,20 +145,36 @@ def render_exams_page():
                     interactive=True,
                     scale=4
                 )
-                read_btn = gr.Button("📖 讀取考題內容", variant="primary", scale=2)
+                read_btn = gr.Button("📖 載入考題內容", variant="primary", scale=2)
                 delete_btn = gr.Button("🗑️ 刪除此考題", variant="stop", scale=1)
             
             # 解析狀態與中繼資訊橫幅
             parse_status_banner = gr.HTML(visible=False)
 
-            # 考題內容展示區 (以大文字框呈現，支援滾動與複製)
-            exam_text_display = gr.Textbox(
-                label="考題文字內容預覽",
-                lines=14,
-                placeholder="選取上方考題後點擊「讀取考題內容」，此處將展示程式萃取的題目純文字...",
-                interactive=False,
-                visible=True
-            )
+            # 雙模式分頁檢視
+            with gr.Tabs():
+                # 模式一：原始考卷預覽
+                with gr.TabItem("📄 原始考卷預覽 (保留版面與排版)"):
+                    pdf_viewer_html = gr.HTML(
+                        value="""
+                        <div style="padding: 40px 20px; text-align: center; background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; color: #64748B;">
+                            <div style="font-size: 32px; margin-bottom: 8px;">📄</div>
+                            <div style="font-size: 15px; font-weight: 600; color: #334155;">尚未載入考卷</div>
+                            <div style="font-size: 13px; margin-top: 4px;">請在上方選擇一份 PDF 考題並點擊「載入考題內容」，系統將在此處呈現完整原始試卷排版。</div>
+                        </div>
+                        """,
+                        visible=True
+                    )
+                
+                # 模式二：文字辨識結果
+                with gr.TabItem("📝 文字辨識結果 (供 AI 分析與檢查)"):
+                    exam_text_display = gr.Textbox(
+                        label="提取之題目純文字",
+                        lines=14,
+                        placeholder="選取上方考題後點擊「載入考題內容」，此處將展示程式萃取的純文字內容...",
+                        interactive=False,
+                        visible=True
+                    )
 
         # ----------------- 事件處理邏輯 -----------------
         def handle_upload(files, subject, teacher, year, exam_type):
@@ -197,12 +215,17 @@ def render_exams_page():
                 return msg, gr.update(visible=True), rows, gr.update(choices=choices), files, subject, teacher, year
 
         def handle_read_content(record_id):
-            """讀取選定考題的純文字內容並回傳中繼狀態"""
+            """讀取選定考題，並同時提供原始版面預覽與純文字結果"""
             if not record_id:
                 banner = """<div style="padding: 10px 14px; background: #FEF3C7; border: 1px solid #FCD34D; color: #92400E; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
                     ⚠️ 請先從下拉選單中選擇要讀取的考題檔案！
                 </div>"""
-                return banner, gr.update(visible=True), ""
+                empty_html = """
+                <div style="padding: 40px 20px; text-align: center; background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; color: #64748B;">
+                    <div style="font-size: 14px;">請先選擇一份考題並點擊載入。</div>
+                </div>
+                """
+                return banner, gr.update(visible=True), empty_html, ""
 
             records = ExamService.get_all_exams()
             target = next((r for r in records if r["id"] == record_id), None)
@@ -211,7 +234,7 @@ def render_exams_page():
                 banner = """<div style="padding: 10px 14px; background: #FEE2E2; border: 1px solid #FCA5A5; color: #991B1B; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
                     ❌ 找不到該考題記錄，可能已被刪除！
                 </div>"""
-                return banner, gr.update(visible=True), ""
+                return banner, gr.update(visible=True), "", ""
 
             file_path = target.get("file_path", "")
             filename = target.get("filename", "")
@@ -219,9 +242,43 @@ def render_exams_page():
             year = target.get("year", "未註明")
             exam_type = target.get("exam_type", "")
             teacher = target.get("teacher", "未指定")
+            ext = os.path.splitext(filename)[1].lower()
 
-            # 呼叫解析服務
+            # 呼叫解析服務獲取純文字
             result = DocumentParserService.parse_exam_file(file_path)
+
+            # 構建原始考卷預覽 HTML
+            if ext == ".pdf":
+                # Gradio 支援 /file={file_path} 訪問允許路徑下的靜態檔案
+                # 使用原生 iframe PDF Viewer，支援原生翻頁、縮放與跳頁工具列
+                encoded_path = file_path.replace("\\", "/")
+                pdf_preview_content = f"""
+                <div style="width: 100%; border-radius: 8px; overflow: hidden; border: 1px solid #CBD5E1; background: #525659;">
+                    <div style="padding: 8px 14px; background: #1E293B; color: #F8FAFC; font-size: 13px; display: flex; justify-content: space-between; align-items: center;">
+                        <span>📑 <b>原始考卷文件：</b> {filename}</span>
+                        <span style="font-size: 12px; color: #94A3B8;">支援翻頁、縮放與列印</span>
+                    </div>
+                    <iframe 
+                        src="/file={encoded_path}#view=FitH" 
+                        width="100%" 
+                        height="650px" 
+                        style="border: none; display: block;"
+                    >
+                        <p>您的瀏覽器不支援直接嵌入 PDF，請至文字辨識分頁檢視內容。</p>
+                    </iframe>
+                </div>
+                """
+            else:
+                # DOCX 提示
+                pdf_preview_content = f"""
+                <div style="padding: 50px 20px; text-align: center; background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; color: #64748B;">
+                    <div style="font-size: 36px; margin-bottom: 8px;">📝</div>
+                    <div style="font-size: 16px; font-weight: 700; color: #1E293B;">目前檔案格式為 DOCX ({filename})</div>
+                    <div style="font-size: 13px; color: #64748B; margin-top: 6px; max-width: 520px; margin-left: auto; margin-right: auto; line-height: 1.6;">
+                        DOCX 格式目前保留文字預覽。請切換至隔壁的<b>「文字辨識結果」</b>分頁，即可完整查看自段落與表格中擷取之題目文字！
+                    </div>
+                </div>
+                """
 
             if result["success"]:
                 file_type = result.get("file_type", "")
@@ -230,7 +287,7 @@ def render_exams_page():
 
                 banner = f"""<div style="padding: 12px 16px; background: #F0FDF4; border: 1px solid #86EFAC; color: #166534; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
                     <div style="font-weight: 700; font-size: 14px; margin-bottom: 4px;">
-                        ✅ 考題讀取成功 (狀態：正常辨識 • {file_type} 解析引擎)
+                        ✅ 考題載入成功 (狀態：正常讀取 • {file_type} 引擎)
                     </div>
                     <div style="color: #374151; font-size: 13px;">
                         📄 <b>檔案名稱：</b> {filename} &nbsp;|&nbsp; 
@@ -240,15 +297,15 @@ def render_exams_page():
                         🏷️ <b>類型：</b> {exam_type}
                     </div>
                     <div style="color: #6B7280; font-size: 12px; margin-top: 4px;">
-                        📊 統計資訊：辨識出 <b>{char_count}</b> 個字元（{extra_info}）
+                        📊 統計資訊：已提取 <b>{char_count}</b> 個字元（{extra_info}），可切換分頁檢視原始排版或辨識純文字。
                     </div>
                 </div>"""
-                return banner, gr.update(visible=True), result["text"]
+                return banner, gr.update(visible=True), pdf_preview_content, result["text"]
             else:
                 error_msg = result.get("error", "未知讀取錯誤")
                 banner = f"""<div style="padding: 12px 16px; background: #FEF2F2; border: 1px solid #FCA5A5; color: #991B1B; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
                     <div style="font-weight: 700; font-size: 14px; margin-bottom: 4px;">
-                        ❌ 考題讀取失敗 (狀態：無法提取文字)
+                        ⚠️ 考題讀取警示
                     </div>
                     <div style="color: #374151; font-size: 13px; margin-bottom: 4px;">
                         📄 <b>檔案名稱：</b> {filename} &nbsp;|&nbsp; 
@@ -256,10 +313,10 @@ def render_exams_page():
                         📅 <b>年份：</b> {year} 年
                     </div>
                     <div style="font-size: 12px; color: #B91C1C;">
-                        ⚠️ <b>原因：</b> {error_msg}
+                        ⚠️ <b>說明：</b> {error_msg}
                     </div>
                 </div>"""
-                return banner, gr.update(visible=True), result.get("text", "")
+                return banner, gr.update(visible=True), pdf_preview_content, result.get("text", "")
 
         def handle_delete(record_id):
             """處理刪除記錄並清空讀取內容"""
@@ -268,10 +325,15 @@ def render_exams_page():
                     ⚠️ 請先從下拉選單中選擇要刪除的考題！
                 </div>"""
                 rows, choices = _format_exam_table_data()
-                return banner, gr.update(visible=True), rows, gr.update(choices=choices, value=None), gr.update(value="")
+                return banner, gr.update(visible=True), rows, gr.update(choices=choices, value=None), gr.update(value=""), ""
 
             res = ExamService.delete_exam_by_id(record_id)
             rows, choices = _format_exam_table_data()
+            empty_html = """
+            <div style="padding: 40px 20px; text-align: center; background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; color: #64748B;">
+                <div style="font-size: 14px;">考題已刪除。</div>
+            </div>
+            """
 
             if res["success"]:
                 banner = f"""<div style="padding: 10px 14px; background: #DCFCE7; border: 1px solid #86EFAC; color: #166534; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
@@ -282,7 +344,7 @@ def render_exams_page():
                     ❌ 刪除失敗：{res['message']}
                 </div>"""
 
-            return banner, gr.update(visible=True), rows, gr.update(choices=choices, value=None), ""
+            return banner, gr.update(visible=True), rows, gr.update(choices=choices, value=None), empty_html, ""
 
         def handle_clear():
             """清空表單與提示"""
@@ -295,18 +357,18 @@ def render_exams_page():
             outputs=[status_output, status_output, table_output, target_dropdown, file_input, subject_input, teacher_input, year_input]
         )
 
-        # 綁定讀取考題內容按鈕
+        # 綁定載入考題內容按鈕 (輸出至 狀態橫幅、PDF 原生檢視器、純文字框)
         read_btn.click(
             fn=handle_read_content,
             inputs=[target_dropdown],
-            outputs=[parse_status_banner, parse_status_banner, exam_text_display]
+            outputs=[parse_status_banner, parse_status_banner, pdf_viewer_html, exam_text_display]
         )
 
         # 綁定刪除按鈕
         delete_btn.click(
             fn=handle_delete,
             inputs=[target_dropdown],
-            outputs=[parse_status_banner, parse_status_banner, table_output, target_dropdown, exam_text_display]
+            outputs=[parse_status_banner, parse_status_banner, table_output, target_dropdown, pdf_viewer_html, exam_text_display]
         )
 
         # 綁定清空按鈕
