@@ -89,7 +89,8 @@ def _render_questions_html(questions: List[Dict[str, Any]], stats: Dict[str, Any
     for q in questions:
         q_num = q.get("display_number", f"第 {q.get('number')} 題")
         q_type = q.get("question_type", "其他／待確認")
-        confidence = q.get("confidence", "待確認")
+        split_confidence = q.get("split_confidence", q.get("confidence", "待確認"))
+        content_status = q.get("content_status", "內容完整" if not ("待確認" in split_confidence or q.get("formula_needs_review") or q.get("table_needs_review")) else "需確認")
         page = q.get("page", 1)
         stem = q.get("stem", "").replace("\n", "<br>")
         options = q.get("options", [])
@@ -98,9 +99,13 @@ def _render_questions_html(questions: List[Dict[str, Any]], stats: Dict[str, Any
         formulas = q.get("formulas", [])
         is_calc = q_type == "計算題"
 
-        # 狀態標籤樣式
-        has_review_item = "待確認" in confidence or q_type == "其他／待確認" or q.get("formula_needs_review") or q.get("table_needs_review")
-        status_badge = f'<span class="sf-badge badge-warning">{confidence}</span>' if has_review_item else f'<span class="sf-badge badge-success">{confidence}</span>'
+        # 狀態標籤樣式：分開顯示「題目切割信心」與「內容確認狀態」
+        is_split_high = "高信心" in split_confidence
+        split_badge = f'<span class="sf-badge badge-success">切割：{split_confidence}</span>' if is_split_high else f'<span class="sf-badge badge-warning">切割：{split_confidence}</span>'
+        
+        is_content_ok = content_status == "內容完整"
+        content_badge = f'<span class="sf-badge badge-success">內容：{content_status}</span>' if is_content_ok else f'<span class="sf-badge badge-warning" style="background: #FEF3C7; color: #92400E; border: 1px solid #FDE68A;">內容：{content_status}</span>'
+        
         type_badge = f'<span class="sf-badge badge-primary">{q_type}</span>'
 
         # 區塊 1：選擇題選項 (僅選擇題顯示，計算題絕對不顯示「題目選項」標籤)
@@ -124,7 +129,12 @@ def _render_questions_html(questions: List[Dict[str, Any]], stats: Dict[str, Any
                 sub_num = sub.get("sub_number", "")
                 sub_text = sub.get("text", "")
                 sub_score = sub.get("score", "")
-                score_pill = f' <span class="sf-badge badge-primary" style="font-size: 11px; padding: 1px 6px; margin-left: 4px;">{sub_score}</span>' if sub_score else ""
+                
+                # 防禦配分重複：若 sub_text 已經包含 sub_score，則不再額外附加 score pill
+                score_pill = ""
+                if sub_score and sub_score not in sub_text:
+                    score_pill = f' <span class="sf-badge badge-primary" style="font-size: 11px; padding: 1px 6px; margin-left: 4px;">{sub_score}</span>'
+                    
                 subs_items.append(
                     f'<li style="margin-bottom: 6px; color: #1E293B; font-size: 13px; line-height: 1.5;">'
                     f'<strong style="color: #2563EB;">{sub_num}</strong> {sub_text}{score_pill}</li>'
@@ -146,6 +156,7 @@ def _render_questions_html(questions: List[Dict[str, Any]], stats: Dict[str, Any
             for tbl in tables:
                 headers = tbl.get("headers", [])
                 rows = tbl.get("rows", [])
+                raw_lines = tbl.get("raw_lines", [])
                 needs_tbl_review = tbl.get("needs_review", False)
                 tbl_review_badge = '<span class="sf-badge badge-warning" style="font-size: 11px; margin-left: 8px;">數據待人工確認</span>' if needs_tbl_review else '<span class="sf-badge badge-success" style="font-size: 11px; margin-left: 8px;">表格結構已解析</span>'
 
@@ -154,6 +165,14 @@ def _render_questions_html(questions: List[Dict[str, Any]], stats: Dict[str, Any
                 for r in rows:
                     td_cells = "".join([f'<td style="border: 1px solid #E2E8F0; padding: 6px 10px; font-size: 13px; color: #1E293B;">{cell}</td>' for cell in r])
                     tr_rows.append(f'<tr>{td_cells}</tr>')
+
+                raw_tbl_text = "\n".join(raw_lines) if raw_lines else ""
+                raw_tbl_block = f"""
+                <details style="margin-top: 6px; font-size: 12px; color: #64748B;">
+                    <summary style="cursor: pointer; color: #2563EB;">檢視表格原始擷取文字</summary>
+                    <pre style="margin-top: 4px; padding: 6px 8px; background: #F1F5F9; border-radius: 4px; font-size: 11px; white-space: pre-wrap;">{raw_tbl_text}</pre>
+                </details>
+                """ if raw_tbl_text else ""
 
                 tables_html += f"""
                 <div style="margin-top: 12px; padding: 12px 14px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 6px;">
@@ -167,6 +186,7 @@ def _render_questions_html(questions: List[Dict[str, Any]], stats: Dict[str, Any
                             <tbody>{"".join(tr_rows)}</tbody>
                         </table>
                     </div>
+                    {raw_tbl_block}
                 </div>
                 """
 
@@ -177,7 +197,7 @@ def _render_questions_html(questions: List[Dict[str, Any]], stats: Dict[str, Any
                 raw_text = fml.get("raw_text", "")
                 needs_fml_review = fml.get("needs_review", False)
                 fml_badge = '<span class="sf-badge badge-warning" style="font-size: 11px; margin-left: 8px;">公式需要人工確認</span>' if needs_fml_review else '<span class="sf-badge badge-success" style="font-size: 11px; margin-left: 8px;">公式已提取</span>'
-                fml_note = f'<div style="font-size: 12px; color: #D97706; margin-top: 6px; font-weight: 500;">⚠️ {fml.get("note", "公式符號與分段排版建議對照原始考卷")}</div>' if needs_fml_review else ""
+                fml_note = f'<div style="font-size: 12px; color: #D97706; margin-top: 6px; font-weight: 500;">⚠️ {fml.get("note", "公式符號與分段排版建議切換至「原始考卷預覽」對照核對")}</div>' if needs_fml_review else ""
 
                 formulas_html += f"""
                 <div style="margin-top: 12px; padding: 12px 14px; background: #FEF3C7; border: 1px solid #FDE68A; border-radius: 6px;">
@@ -198,14 +218,15 @@ def _render_questions_html(questions: List[Dict[str, Any]], stats: Dict[str, Any
 
         card = f"""
         <div style="padding: 16px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 12px; box-shadow: 0 1px 2px 0 rgba(0,0,0,0.03);">
-            <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #F1F5F9; padding-bottom: 8px; margin-bottom: 10px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #F1F5F9; padding-bottom: 8px; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
                 <div style="display: flex; align-items: center; gap: 8px;">
                     <span style="font-size: 15px; font-weight: 700; color: #1E293B;">{q_num}</span>
                     {type_badge}
                 </div>
-                <div style="display: flex; align-items: center; gap: 8px;">
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                     <span style="font-size: 12px; color: #94A3B8;">第 {page} 頁</span>
-                    {status_badge}
+                    {split_badge}
+                    {content_badge}
                 </div>
             </div>
             {stem_block}
@@ -328,6 +349,28 @@ def render_exams_page():
                 split_btn = gr.Button("✂️ 開始辨識題目", variant="secondary", scale=2)
                 delete_btn = gr.Button("🗑️ 刪除此考題", variant="stop", scale=1)
 
+            # 考題基本資訊編輯區塊 (支援自動從內文辨識與手動修改)
+            with gr.Group(elem_classes=["sf-card"], visible=True):
+                gr.HTML("""
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                    <div style="font-size: 13px; font-weight: 700; color: #1E293B;">📝 考題基本資訊（自動辨識與編輯）</div>
+                    <span style="font-size: 12px; color: #64748B;">載入考題時自動自試卷表頭提取，您亦可隨時手動修正</span>
+                </div>
+                """)
+                with gr.Row():
+                    edit_subject_input = gr.Textbox(label="科目名稱", placeholder="例如：統計學(一)", scale=3)
+                    edit_teacher_input = gr.Textbox(label="授課教師", placeholder="例如：皮世明", scale=2)
+                    edit_year_input = gr.Textbox(label="考試學年度", placeholder="例如：113 學年度", scale=2)
+                    edit_exam_type_input = gr.Dropdown(
+                        label="考試類型",
+                        choices=["期中考", "期末考", "平時測驗", "小考", "模擬考"],
+                        value="期中考",
+                        scale=2
+                    )
+                    save_meta_btn = gr.Button("💾 儲存資訊修改", variant="secondary", scale=2)
+
+                edit_meta_status = gr.HTML(visible=False)
+
             # 檢視模式切換選項
             with gr.Row():
                 view_mode_selector = gr.Radio(
@@ -420,17 +463,17 @@ def render_exams_page():
                 return msg, gr.update(visible=True), rows, gr.update(choices=choices), files, subject, teacher, year
 
         def handle_read_content(record_id):
-            """讀取選定考題，同時準備好純文字結果、原始版面預覽 HTML 與已儲存之切割題目（如有）"""
+            """讀取選定考題，同時準備好純文字結果、原始版面預覽 HTML、已儲存之切割題目，並嘗試自動辨識填入基本資訊欄位"""
+            empty_html = """
+            <div style="padding: 40px 20px; text-align: center; background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; color: #64748B;">
+                <div style="font-size: 14px;">請先選擇一份考題並點擊載入。</div>
+            </div>
+            """
             if not record_id:
                 banner = """<div style="padding: 10px 14px; background: #FEF3C7; border: 1px solid #FCD34D; color: #92400E; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
                     ⚠️ 請先從下拉選單中選擇要讀取的考題檔案！
                 </div>"""
-                empty_html = """
-                <div style="padding: 40px 20px; text-align: center; background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; color: #64748B;">
-                    <div style="font-size: 14px;">請先選擇一份考題並點擊載入。</div>
-                </div>
-                """
-                return banner, gr.update(visible=True), empty_html, "", _render_questions_html([], {})
+                return banner, gr.update(visible=True), empty_html, "", _render_questions_html([], {}), "", "", "", "期中考"
 
             records = ExamService.get_all_exams()
             target = next((r for r in records if r["id"] == record_id), None)
@@ -439,7 +482,7 @@ def render_exams_page():
                 banner = """<div style="padding: 10px 14px; background: #FEE2E2; border: 1px solid #FCA5A5; color: #991B1B; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
                     ❌ 找不到該考題記錄，可能已被刪除！
                 </div>"""
-                return banner, gr.update(visible=True), "", "", _render_questions_html([], {})
+                return banner, gr.update(visible=True), "", "", _render_questions_html([], {}), "", "", "", "期中考"
 
             file_path = target.get("file_path", "")
             filename = target.get("filename", "")
@@ -451,6 +494,18 @@ def render_exams_page():
 
             # 呼叫解析服務獲取純文字
             result = DocumentParserService.parse_exam_file(file_path)
+
+            # 嘗試自動辨識考題基本資訊（科目、教師、學年度、類型）
+            auto_info = ExamService.extract_exam_basic_info(result.get("text", ""))
+            
+            # 若原中繼資料為預設值或空白，優先帶入自動辨識結果；若使用者已填寫具體資料則保留原值
+            edit_subj = subject if (subject and subject != "未指定") else auto_info.get("subject", "")
+            if not edit_subj and auto_info.get("subject"):
+                edit_subj = auto_info.get("subject")
+
+            edit_teacher = teacher if (teacher and teacher != "未指定") else auto_info.get("teacher", "")
+            edit_year = year if (year and year != "未註明") else auto_info.get("year", "")
+            edit_type = exam_type if exam_type else auto_info.get("exam_type", "期中考")
 
             # 構建原始考卷預覽 HTML (URL 編碼絕對路徑)
             if ext == ".pdf":
@@ -492,7 +547,7 @@ def render_exams_page():
                 for q in saved_questions:
                     t = q["question_type"]
                     type_counts[t] = type_counts.get(t, 0) + 1
-                    if "待確認" in q.get("confidence", "") or t == "其他／待確認":
+                    if q.get("content_status") != "內容完整":
                         needs_review += 1
                 stats = {
                     "total_questions": len(saved_questions),
@@ -512,23 +567,23 @@ def render_exams_page():
                     </div>
                     <div style="color: #374151; font-size: 13px;">
                         📄 <b>檔案名稱：</b> {filename} &nbsp;|&nbsp; 
-                        📚 <b>科目：</b> {subject} &nbsp;|&nbsp; 
-                        👨‍🏫 <b>教師：</b> {teacher} &nbsp;|&nbsp; 
-                        📅 <b>年份：</b> {year} 年 &nbsp;|&nbsp; 
-                        🏷️ <b>類型：</b> {exam_type}
+                        📚 <b>科目：</b> {edit_subj or subject} &nbsp;|&nbsp; 
+                        👨‍🏫 <b>教師：</b> {edit_teacher or teacher} &nbsp;|&nbsp; 
+                        📅 <b>學年度：</b> {edit_year or year} &nbsp;|&nbsp; 
+                        🏷️ <b>類型：</b> {edit_type or exam_type}
                     </div>
                     <div style="color: #6B7280; font-size: 12px; margin-top: 4px;">
-                        📊 統計資訊：已提取 <b>{char_count}</b> 個字元（{extra_info}）。您可以切換預覽模式，或點擊「開始辨識題目」進行單題切割。
+                        📊 統計資訊：已提取 <b>{char_count}</b> 個字元（{extra_info}）。您可以檢視或修改基本資訊，或切換預覽模式進行題目切割。
                     </div>
                 </div>"""
-                return banner, gr.update(visible=True), pdf_preview_content, result["text"], q_html
+                return banner, gr.update(visible=True), pdf_preview_content, result["text"], q_html, edit_subj, edit_teacher, edit_year, edit_type
             else:
                 error_msg = result.get("error", "未知讀取錯誤")
                 banner = f"""<div style="padding: 12px 16px; background: #FEF2F2; border: 1px solid #FCA5A5; color: #991B1B; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
                     <div style="font-weight: 700; font-size: 14px; margin-bottom: 4px;">⚠️ 考題讀取警示</div>
                     <div style="font-size: 12px; color: #B91C1C;">⚠️ <b>說明：</b> {error_msg}</div>
                 </div>"""
-                return banner, gr.update(visible=True), pdf_preview_content, result.get("text", ""), q_html
+                return banner, gr.update(visible=True), pdf_preview_content, result.get("text", ""), q_html, edit_subj, edit_teacher, edit_year, edit_type
 
         def handle_split_questions(record_id):
             """觸發題目切割與題型辨識核心邏輯"""
@@ -617,6 +672,33 @@ def render_exams_page():
             """清空表單與提示"""
             return None, "", "", "", gr.update(visible=False)
 
+        def handle_save_meta(record_id, subject, teacher, year, exam_type):
+            """保存使用者對已載入考題的基本資訊修改，並同步更新表格"""
+            if not record_id:
+                msg = """<div style="padding: 8px 12px; background: #FEF3C7; border: 1px solid #FCD34D; color: #92400E; border-radius: 6px; font-size: 12px; margin-top: 8px;">
+                    ⚠️ 請先選取考題並載入後再儲存修改！
+                </div>"""
+                rows, choices = _format_exam_table_data()
+                return msg, gr.update(visible=True), rows, gr.update(choices=choices)
+
+            res = ExamService.update_exam_metadata(
+                record_id=record_id,
+                subject=subject,
+                teacher=teacher,
+                year=year,
+                exam_type=exam_type
+            )
+            rows, choices = _format_exam_table_data()
+            if res["success"]:
+                msg = f"""<div style="padding: 8px 12px; background: #DCFCE7; border: 1px solid #86EFAC; color: #166534; border-radius: 6px; font-size: 12px; margin-top: 8px;">
+                    ✅ {res['message']}
+                </div>"""
+            else:
+                msg = f"""<div style="padding: 8px 12px; background: #FEE2E2; border: 1px solid #FCA5A5; color: #991B1B; border-radius: 6px; font-size: 12px; margin-top: 8px;">
+                    ❌ 儲存失敗：{res['message']}
+                </div>"""
+            return msg, gr.update(visible=True), rows, gr.update(choices=choices, value=record_id)
+
         # 綁定上傳按鈕
         upload_btn.click(
             fn=handle_upload,
@@ -624,11 +706,21 @@ def render_exams_page():
             outputs=[status_output, status_output, table_output, target_dropdown, file_input, subject_input, teacher_input, year_input]
         )
 
-        # 綁定載入考題內容按鈕
+        # 綁定載入考題內容按鈕 (輸出增加基本資訊 4 個編輯欄位)
         read_btn.click(
             fn=handle_read_content,
             inputs=[target_dropdown],
-            outputs=[parse_status_banner, parse_status_banner, pdf_viewer_html, exam_text_display, questions_display_html]
+            outputs=[
+                parse_status_banner, parse_status_banner, pdf_viewer_html, exam_text_display, questions_display_html,
+                edit_subject_input, edit_teacher_input, edit_year_input, edit_exam_type_input
+            ]
+        )
+
+        # 綁定基本資訊儲存修改按鈕
+        save_meta_btn.click(
+            fn=handle_save_meta,
+            inputs=[target_dropdown, edit_subject_input, edit_teacher_input, edit_year_input, edit_exam_type_input],
+            outputs=[edit_meta_status, edit_meta_status, table_output, target_dropdown]
         )
 
         # 綁定開始辨識題目按鈕

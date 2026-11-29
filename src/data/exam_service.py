@@ -174,3 +174,93 @@ class ExamService:
             "success": True,
             "message": f"已成功刪除考題：{target_record.get('filename')}（{target_record.get('subject')}）"
         }
+
+    @classmethod
+    def extract_exam_basic_info(cls, parsed_text: str) -> Dict[str, str]:
+        """
+        從考卷辨識出的文字中嘗試擷取基本資訊：
+        - 科目名稱 (例如：科目名稱： 統計學(一))
+        - 授課教師 (例如：教師簽名：皮世明 或 授課教師：...)
+        - 考試學年度 (例如：113 學年度，保留原始學年度，不自行轉換為西元年)
+        - 考試類型 (例如：期中考、期末考、平時測驗)
+        若無法確認則保留空白，由使用者進行人工修改確認。
+        """
+        import re
+        info = {
+            "subject": "",
+            "teacher": "",
+            "year": "",
+            "exam_type": ""
+        }
+        if not parsed_text:
+            return info
+
+        # 取前 2000 個字元（通常位於第 1 頁表頭）
+        header_text = parsed_text[:2000]
+
+        # 1. 科目名稱辨識
+        m_subj = re.search(r'科目名稱[：:\s]+([^\s\n\r，,]+)', header_text)
+        if m_subj:
+            info["subject"] = m_subj.group(1).strip()
+
+        # 2. 授課教師辨識
+        m_teacher = re.search(r'(?:教師簽名|授課教師|命題教師|教師)[：:\s]+([^\s\n\r，,]+)', header_text)
+        if m_teacher:
+            t = m_teacher.group(1).strip()
+            # 排除常見非人名欄位標題
+            if t not in ["考試時間", "開課班級", "課程代碼", "學年度"]:
+                info["teacher"] = t
+
+        # 3. 學年度辨識 (保留原始學年度，如 "113 學年度")
+        m_year = re.search(r'([1-9]\d{1,2})\s*學年度', header_text)
+        if m_year:
+            info["year"] = f"{m_year.group(1)} 學年度"
+        else:
+            # 嘗試抓取 113年 或 2024年
+            m_year2 = re.search(r'([1-9]\d{1,3})\s*年(?:度)?', header_text)
+            if m_year2:
+                info["year"] = m_year2.group(0).strip()
+
+        # 4. 考試類型辨識 (依勾選符號或關鍵字)
+        if re.search(r'[☑■✓]\s*期中', header_text) or "期中考" in header_text or "期中考試" in header_text:
+            info["exam_type"] = "期中考"
+        elif re.search(r'[☑■✓]\s*期末|[☑■✓]\s*學期\s*考試', header_text) or "期末考" in header_text:
+            info["exam_type"] = "期末考"
+        elif "小考" in header_text or "平時" in header_text:
+            info["exam_type"] = "平時測驗"
+
+        return info
+
+    @classmethod
+    def update_exam_metadata(
+        cls,
+        record_id: str,
+        subject: str,
+        teacher: str,
+        year: str,
+        exam_type: str
+    ) -> Dict[str, Any]:
+        """
+        更新已儲存考卷的基本資訊（支援人工編輯與自動辨識套用）
+        """
+        current_records = cls._load_metadata()
+        target_record = next((r for r in current_records if r["id"] == record_id), None)
+
+        if not target_record:
+            return {"success": False, "message": "找不到指定的考題記錄！"}
+
+        if subject and subject.strip():
+            target_record["subject"] = subject.strip()
+        if teacher and teacher.strip():
+            target_record["teacher"] = teacher.strip()
+        if year and str(year).strip():
+            target_record["year"] = str(year).strip()
+        if exam_type and exam_type.strip():
+            target_record["exam_type"] = exam_type.strip()
+
+        cls._save_metadata(current_records)
+        return {
+            "success": True,
+            "message": f"成功更新考題基本資訊：{target_record.get('filename')}！",
+            "record": target_record
+        }

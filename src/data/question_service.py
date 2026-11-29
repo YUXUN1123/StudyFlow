@@ -81,6 +81,10 @@ class QuestionService:
         如：(1). Compute the covariance. (5%)
             (2). Suppose 50% ...
         回傳：(剩餘題幹行, 子題列表 [{sub_num: "(1)", text: "...", score: "(5%)"}])
+        特別注意：
+        - 保留原始子題完整文字於 text 欄位（包含原有的 (5%)）
+        - 同時將配分抽取至 score 欄位供後續結構化使用
+        - 在渲染時，若 text 尾端或內容已包含該配分，絕不重覆附加顯示
         """
         sub_pattern = re.compile(r'^\s*(?P<sub_tag>\([1-9]\d{0,1}\)[.、]?)\s*(?P<content>.*)$')
         score_pattern = re.compile(r'\((?:\d+[%分]|共?\d+分)\)')
@@ -114,6 +118,11 @@ class QuestionService:
                 if current_sub is not None:
                     # 接續上一子題內文
                     current_sub["text"] += " " + s_line
+                    # 若上一子題先前沒抓到配分，此行接續時再檢查一次
+                    if not current_sub["score"]:
+                        score_match = score_pattern.search(current_sub["text"])
+                        if score_match:
+                            current_sub["score"] = score_match.group(0)
                 else:
                     stem_lines.append(s_line)
 
@@ -398,12 +407,23 @@ class QuestionService:
                     current_score = m_lead_score.group(0)
                     stem = stem[m_lead_score.end():].strip()
 
-            # 題型分類
-            q_type, confidence = cls.classify_question_type(current_section, stem, options, sub_questions)
+            # 題型分類與題目切割信心
+            q_type, split_confidence = cls.classify_question_type(current_section, stem, options, sub_questions)
 
-            # 審核狀態標記
+            # 內容審核狀態 (公式、表格、子題等內部排版確認)
             formula_needs_review = any(f.get("needs_review") for f in formulas)
             table_needs_review = any(t.get("needs_review") for t in tables)
+
+            # 明確分離「題目切割信心」與「內容確認狀態」
+            content_status_items = []
+            if formula_needs_review:
+                content_status_items.append("公式待人工確認")
+            if table_needs_review:
+                content_status_items.append("表格待人工確認")
+            if "待確認" in split_confidence or q_type == "其他／待確認":
+                content_status_items.append("題型待確認")
+
+            content_status = "、".join(content_status_items) if content_status_items else "內容完整"
 
             # 大題簡稱
             sec_name = current_section.split('(')[0].split('（')[0].strip()
@@ -428,7 +448,9 @@ class QuestionService:
                 "has_table": len(tables) > 0,
                 "table_needs_review": table_needs_review,
                 "question_type": q_type,
-                "confidence": confidence,
+                "split_confidence": split_confidence,       # 題目切割信心 (如：高信心)
+                "confidence": split_confidence,             # 向下相容
+                "content_status": content_status,           # 內容確認狀態 (如：公式待人工確認、內容完整)
                 "page": current_page,
                 "raw_text": raw_str
             }
@@ -538,8 +560,7 @@ class QuestionService:
         for q in questions:
             t = q["question_type"]
             type_counts[t] = type_counts.get(t, 0) + 1
-            if ("待確認" in q["confidence"] or t == "其他／待確認" or
-                q.get("formula_needs_review") or q.get("table_needs_review")):
+            if q.get("content_status") != "內容完整":
                 needs_review_count += 1
 
         stats = {
