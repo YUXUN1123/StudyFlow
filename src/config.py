@@ -1,8 +1,19 @@
 # src/config.py
 """系統全域設定與導覽頁面設定"""
 
+import os
+
 APP_TITLE = "StudyFlow"
 APP_SUBTITLE = "AI 個人化學習管理平台"
+
+# 基礎專案路徑
+BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+# 考題上傳儲存路徑
+EXAM_UPLOADS_DIR = os.path.join(BASE_DIR, "data", "uploads", "exams")
+
+# 考題中繼資料儲存檔 (JSON 格式，便於日後遷移至 SQLite / Supabase)
+EXAM_METADATA_FILE = os.path.join(BASE_DIR, "data", "uploads", "exams_metadata.json")
 
 # 導覽項目定義 (標籤, 圖示/簡稱)
 NAVIGATION_PAGES = [

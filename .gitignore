@@ -19,6 +19,7 @@ __pycache__/
 *.sqlite3
 *.db
 /data/local/
+/data/uploads/
 
 # IDE 與編輯器暫存檔
 .vscode/

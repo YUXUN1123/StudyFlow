@@ -14,6 +14,7 @@ from src.ui.styles import CUSTOM_CSS
 from src.ui.components.sidebar import create_sidebar
 from src.ui.pages.home import render_home_page
 from src.ui.pages.placeholder import render_placeholder_page
+from src.ui.pages.exams import render_exams_page
 
 def build_app():
     """構建 Gradio 應用介面"""
@@ -29,9 +30,12 @@ def build_app():
                 # 1. 建立首頁
                 pages_dict["首頁"] = render_home_page()
 
-                # 2. 建立其餘各功能頁面骨架
+                # 2. 建立教師考題分析（實際功能）
+                pages_dict["教師考題分析"] = render_exams_page()
+
+                # 3. 建立其餘各功能頁面骨架
                 for page_name in NAVIGATION_PAGES:
-                    if page_name != "首頁":
+                    if page_name not in ("首頁", "教師考題分析"):
                         pages_dict[page_name] = render_placeholder_page(page_name)
 
                 # 3. 定義頁面切換事件處理

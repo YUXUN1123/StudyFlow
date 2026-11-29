@@ -1,0 +1,169 @@
+# src/data/exam_service.py
+"""
+考題管理資料與檔案處理服務層 (Exam Storage Service)。
+負責：
+1. 確保儲存目錄存在 (data/uploads/exams/)
+2. 考題檔案實體存檔 (PDF, DOCX)
+3. 考題中繼資料持久化 (JSON 格式，便於後續遷移至 SQLite / Supabase)
+4. 考題列表查詢與依 ID 刪除檔案及中繼資料
+"""
+import os
+import json
+import uuid
+import shutil
+from datetime import datetime
+from typing import List, Dict, Any, Optional
+from src.config import EXAM_UPLOADS_DIR, EXAM_METADATA_FILE
+
+class ExamService:
+    """提供考題檔案與資料的增刪查服務"""
+
+    @classmethod
+    def _ensure_storage(cls):
+        """確保上傳目錄與中繼資料儲存檔存在"""
+        os.makedirs(EXAM_UPLOADS_DIR, exist_ok=True)
+        if not os.path.exists(EXAM_METADATA_FILE):
+            try:
+                with open(EXAM_METADATA_FILE, "w", encoding="utf-8") as f:
+                    json.dump([], f, ensure_ascii=False, indent=2)
+            except Exception as e:
+                print(f"[ExamService] 初始化中繼檔案失敗: {e}")
+
+    @classmethod
+    def _load_metadata(cls) -> List[Dict[str, Any]]:
+        """讀取所有考題紀錄"""
+        cls._ensure_storage()
+        try:
+            with open(EXAM_METADATA_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception as e:
+            print(f"[ExamService] 讀取紀錄失敗: {e}")
+            return []
+
+    @classmethod
+    def _save_metadata(cls, data: List[Dict[str, Any]]):
+        """保存考題紀錄清單"""
+        cls._ensure_storage()
+        try:
+            with open(EXAM_METADATA_FILE, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            print(f"[ExamService] 寫入紀錄失敗: {e}")
+
+    @classmethod
+    def get_all_exams(cls) -> List[Dict[str, Any]]:
+        """獲取所有已登記的考題紀錄（依上傳時間新到舊排序）"""
+        records = cls._load_metadata()
+        # 依上傳時間降冪排序
+        return sorted(records, key=lambda x: x.get("created_at", ""), reverse=True)
+
+    @classmethod
+    def save_uploaded_exams(
+        cls,
+        file_paths: List[str],
+        subject: str,
+        teacher: str,
+        year: str,
+        exam_type: str
+    ) -> Dict[str, Any]:
+        """
+        儲存使用者上傳的多份考題檔案並記錄中繼資料。
+        
+        :param file_paths: Gradio 暫存的檔案路徑列表
+        :param subject: 科目名稱
+        :param teacher: 授課教師
+        :param year: 考試年份 (例如 112、2023)
+        :param exam_type: 考試類型 (期中考、期末考、平時測驗)
+        :return: 操作結果 dict {"success": bool, "message": str, "saved_count": int}
+        """
+        if not file_paths:
+            return {"success": False, "message": "請選擇至少一份 PDF 或 DOCX 考題檔案！", "saved_count": 0}
+        
+        subject = subject.strip() if subject else ""
+        if not subject:
+            return {"success": False, "message": "請輸入科目名稱！", "saved_count": 0}
+
+        cls._ensure_storage()
+        current_records = cls._load_metadata()
+        saved_count = 0
+        allowed_extensions = {".pdf", ".docx"}
+
+        for src_path in file_paths:
+            if not os.path.exists(src_path):
+                continue
+
+            orig_filename = os.path.basename(src_path)
+            # 支援 Gradio 暫存路徑保留或處理底線前綴
+            ext = os.path.splitext(orig_filename)[1].lower()
+            if ext not in allowed_extensions:
+                continue
+
+            # 產生唯一的內部檔名避免撞名，同時保留原檔名供檢視
+            file_id = str(uuid.uuid4())[:8]
+            safe_filename = f"{datetime.now().strftime('%Y%m%d%H%M%S')}_{file_id}_{orig_filename}"
+            dest_path = os.path.join(EXAM_UPLOADS_DIR, safe_filename)
+
+            # 實體複製檔案到 data/uploads/exams
+            shutil.copy2(src_path, dest_path)
+            file_size_bytes = os.path.getsize(dest_path)
+            file_size_kb = round(file_size_bytes / 1024, 1)
+
+            record = {
+                "id": str(uuid.uuid4()),
+                "filename": orig_filename,
+                "saved_filename": safe_filename,
+                "file_path": dest_path,
+                "file_size": f"{file_size_kb} KB",
+                "subject": subject,
+                "teacher": teacher.strip() if teacher else "未指定",
+                "year": str(year).strip() if year else "未註明",
+                "exam_type": exam_type if exam_type else "期中考",
+                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            }
+            current_records.append(record)
+            saved_count += 1
+
+        if saved_count > 0:
+            cls._save_metadata(current_records)
+            return {
+                "success": True,
+                "message": f"成功上傳並保存 {saved_count} 份考題！",
+                "saved_count": saved_count
+            }
+        else:
+            return {
+                "success": False,
+                "message": "未能儲存檔案，請確認上傳的檔案格式是否為 PDF 或 DOCX！",
+                "saved_count": 0
+            }
+
+    @classmethod
+    def delete_exam_by_id(cls, record_id: str) -> Dict[str, Any]:
+        """
+        依記錄 ID 刪除考題實體檔案與中繼資料。
+        
+        :param record_id: 考題唯一識別 ID
+        :return: 操作結果 dict
+        """
+        current_records = cls._load_metadata()
+        target_record = next((r for r in current_records if r["id"] == record_id), None)
+
+        if not target_record:
+            return {"success": False, "message": "找不到指定的考題記錄！"}
+
+        # 刪除實體檔案
+        file_path = target_record.get("file_path")
+        if file_path and os.path.exists(file_path):
+            try:
+                os.remove(file_path)
+            except Exception as e:
+                print(f"[ExamService] 刪除實體檔案失敗 ({file_path}): {e}")
+
+        # 從中繼資料中移除
+        new_records = [r for r in current_records if r["id"] != record_id]
+        cls._save_metadata(new_records)
+
+        return {
+            "success": True,
+            "message": f"已成功刪除考題：{target_record.get('filename')}（{target_record.get('subject')}）"
+        }
