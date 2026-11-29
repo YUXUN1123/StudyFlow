@@ -3,5 +3,6 @@
 from .service import DataService
 from .exam_service import ExamService
 from .parser_service import DocumentParserService
+from .question_service import QuestionService
 
-__all__ = ["DataService", "ExamService", "DocumentParserService"]
+__all__ = ["DataService", "ExamService", "DocumentParserService", "QuestionService"]

@@ -1,24 +1,28 @@
 # src/ui/pages/exams.py
 """
-教師考題分析 - 「考題上傳、管理與雙模式檢視」介面模組。
+教師考題分析 - 「考題上傳、管理、檢視與題目切割」介面模組。
 
 功能包含：
 1. 批量上傳 PDF / DOCX 考題
 2. 設定科目、授課教師、考試年份、考試類型
 3. 顯示目前已儲存的考題清單表格 (檔名、科目、教師、年份、類型、大小、上傳時間)
 4. 選取指定考題進行讀取與雙模式檢視：
-   - 模式一【文字辨識模式】：顯示 PyMuPDF / python-docx 提取之結構化文字，供使用者閱讀、檢查及後續 AI 分析
-   - 模式二【原始考卷預覽】：PDF 使用原生 PDF Viewer 嵌入呈現（保留原排版、表格、公式與選項，支援翻頁、縮放與跳頁）
-   - 提供 Radio 單選模式切換按鈕，使用者可隨時切換，不重新解析、共用同份選取考題
-5. 選取指定考題進行實體檔案與資料庫刪除
-6. 清晰的成功與失敗提示訊息
+   - 模式一【文字辨識模式】：顯示 PyMuPDF / python-docx 提取之結構化文字
+   - 模式二【原始考卷預覽】：PDF 使用原生 PDF Viewer 嵌入呈現（支援翻頁、縮放與跳頁）
+5. 考題辨識與切割（核心新功能）：
+   - 點擊「開始辨識題目」，將整份考卷文字拆解為單題結構
+   - 顯示題目總數、題型分布統計與待確認數量
+   - 獨立卡片呈現每題：題號、題型、題目內容、選項、辨識狀態、所在頁碼
+6. 選取指定考題進行實體檔案、中繼資料與切割題目的完整刪除
+7. 清晰的成功與失敗提示訊息
 """
 import os
 from urllib.parse import quote
 import gradio as gr
-from typing import List, Tuple
+from typing import List, Tuple, Dict, Any
 from src.data.exam_service import ExamService
 from src.data.parser_service import DocumentParserService
+from src.data.question_service import QuestionService
 
 def _format_exam_table_data() -> Tuple[List[List[str]], List[Tuple[str, str]]]:
     """將現有考題轉為 Dataframe 表格展示格式與 Dropdown 選單項目"""
@@ -42,18 +46,106 @@ def _format_exam_table_data() -> Tuple[List[List[str]], List[Tuple[str, str]]]:
         
     return rows, choices
 
+def _render_questions_html(questions: List[Dict[str, Any]], stats: Dict[str, Any]) -> str:
+    """產生題目切割結果的 HTML 統計與卡片清單"""
+    if not questions:
+        return """
+        <div style="padding: 30px; text-align: center; color: #64748B; background: #F8FAFC; border-radius: 8px; border: 1px dashed #CBD5E1;">
+            點擊上方「開始辨識題目」後，系統將自動解析各題題號、題型、題目內文與選項，並在此呈現結構化題目卡片。
+        </div>
+        """
+
+    total = stats.get("total_questions", len(questions))
+    type_counts = stats.get("type_counts", {})
+    needs_review = stats.get("needs_review_count", 0)
+
+    # 1. 頂部統計指標膠囊
+    type_pills = "".join([
+        f'<span class="sf-badge badge-primary" style="margin-right: 6px; font-size: 12px;">{k}：{v} 題</span>'
+        for k, v in type_counts.items()
+    ])
+
+    review_pill = f'<span class="sf-badge badge-warning" style="font-size: 12px;">待確認：{needs_review} 題</span>' if needs_review > 0 else '<span class="sf-badge badge-success" style="font-size: 12px;">全部題目已完成初步辨識</span>'
+
+    stats_html = f"""
+    <div style="padding: 14px 18px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 16px;">
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px;">
+            <div style="font-size: 15px; font-weight: 700; color: #0F172A;">
+                📊 考題切割統計：共成功辨識 <span style="color: #2563EB;">{total}</span> 道題目
+            </div>
+            <div>
+                {review_pill}
+            </div>
+        </div>
+        <div style="display: flex; flex-wrap: wrap; gap: 6px; align-items: center;">
+            <span style="font-size: 12px; color: #64748B; font-weight: 600;">題型分佈：</span>
+            {type_pills}
+        </div>
+    </div>
+    """
+
+    # 2. 題目卡片清單
+    cards_html = []
+    for q in questions:
+        q_num = q.get("display_number", f"第 {q.get('number')} 題")
+        q_type = q.get("question_type", "其他／待確認")
+        confidence = q.get("confidence", "待確認")
+        page = q.get("page", 1)
+        stem = q.get("stem", "").replace("\n", "<br>")
+        options = q.get("options", [])
+
+        # 狀態標籤樣式
+        is_review = "待確認" in confidence or q_type == "其他／待確認"
+        status_badge = f'<span class="sf-badge badge-warning">{confidence}</span>' if is_review else f'<span class="sf-badge badge-success">{confidence}</span>'
+        type_badge = f'<span class="sf-badge badge-primary">{q_type}</span>'
+
+        # 選項渲染
+        options_html = ""
+        if options:
+            opts_items = "".join([f'<li style="margin-bottom: 4px; color: #334155; font-size: 13px;">{opt}</li>' for opt in options])
+            options_html = f"""
+            <div style="margin-top: 10px; padding: 10px 14px; background: #F1F5F9; border-radius: 6px;">
+                <div style="font-size: 12px; font-weight: 600; color: #475569; margin-bottom: 6px;">題目選項：</div>
+                <ul style="margin: 0; padding-left: 20px;">
+                    {opts_items}
+                </ul>
+            </div>
+            """
+
+        card = f"""
+        <div style="padding: 16px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 12px; box-shadow: 0 1px 2px 0 rgba(0,0,0,0.03);">
+            <div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #F1F5F9; padding-bottom: 8px; margin-bottom: 10px;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <span style="font-size: 15px; font-weight: 700; color: #1E293B;">{q_num}</span>
+                    {type_badge}
+                </div>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                    <span style="font-size: 12px; color: #94A3B8;">第 {page} 頁</span>
+                    {status_badge}
+                </div>
+            </div>
+            <div style="font-size: 14px; color: #1E293B; line-height: 1.6;">
+                {stem}
+            </div>
+            {options_html}
+        </div>
+        """
+        cards_html.append(card)
+
+    return stats_html + "".join(cards_html)
+
 def render_exams_page():
-    """渲染教師考題分析中的『考題上傳、管理與解析』頁面"""
+    """渲染教師考題分析中的『考題上傳、管理、檢視與題目切割』頁面"""
     with gr.Column(visible=False) as page_container:
         # 頁面標題說明
         gr.HTML("""
         <div class="sf-card" style="margin-bottom: 16px;">
             <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 6px;">
                 <span class="sf-badge badge-primary" style="font-size: 13px;">核心功能</span>
-                <h2 style="font-size: 20px; font-weight: 700; margin: 0; color: #0F172A;">教師考題分析 - 考題管理與檢視</h2>
+                <h2 style="font-size: 20px; font-weight: 700; margin: 0; color: #0F172A;">教師考題分析 - 考題管理與題目切割</h2>
             </div>
             <p style="margin: 0; font-size: 13px; color: #64748B;">
-                上傳您修習課程的歷年考古題 (支援 <b>PDF</b> 與 <b>DOCX</b> 格式)。提供<b>「文字辨識模式」</b>（供檢視純文字、公式標註與後續 AI 分析）與<b>「原始考卷預覽」</b>（保留排版、表格與圖表，支援縮放與翻頁）兩種可隨時切換的檢視模式。
+                上傳您修習課程的歷年考古題 (支援 <b>PDF</b> 與 <b>DOCX</b> 格式)。您可以隨時切換<b>「文字辨識模式」</b>與<b>「原始考卷預覽」</b>，並使用<b>「考題辨識與切割」</b>將試卷拆解為獨立題目，掌握出題型態！
             </p>
         </div>
         """)
@@ -131,11 +223,11 @@ def render_exams_page():
                 wrap=True
             )
 
-        # 3. 考題檢視與管理操作區塊 (核心：單選模式切換器)
+        # 3. 考題檢視與管理操作區塊 (包含雙模式切換器)
         with gr.Group(elem_classes=["sf-card"]):
             gr.HTML("""
             <div class="sf-card-header" style="margin-bottom: 12px;">
-                <h3 class="sf-card-title">🔍 考題檢視與管理</h3>
+                <h3 class="sf-card-title">🔍 考題檢視與內容載入</h3>
                 <span style="font-size: 12px; color: #3B82F6;">選擇考題與檢視模式，隨時自由切換</span>
             </div>
             """)
@@ -148,6 +240,7 @@ def render_exams_page():
                     scale=4
                 )
                 read_btn = gr.Button("📖 載入考題內容", variant="primary", scale=2)
+                split_btn = gr.Button("✂️ 開始辨識題目", variant="secondary", scale=2)
                 delete_btn = gr.Button("🗑️ 刪除此考題", variant="stop", scale=1)
 
             # 檢視模式切換選項
@@ -184,6 +277,24 @@ def render_exams_page():
                     """,
                     visible=True
                 )
+
+        # 4. 考題辨識與切割展示區塊 (核心新增)
+        with gr.Group(elem_classes=["sf-card"]):
+            gr.HTML("""
+            <div class="sf-card-header" style="margin-bottom: 12px;">
+                <h3 class="sf-card-title">🧩 考題辨識與切割成果</h3>
+                <span style="font-size: 12px; color: #6366F1; font-weight: 600;">Python 規則結構化引擎</span>
+            </div>
+            """)
+
+            # 切割提示狀態
+            split_status_banner = gr.HTML(visible=False)
+
+            # 題目切割展示容器
+            questions_display_html = gr.HTML(
+                value=_render_questions_html([], {}),
+                visible=True
+            )
 
         # ----------------- 事件處理邏輯 -----------------
         def handle_upload(files, subject, teacher, year, exam_type):
@@ -224,7 +335,7 @@ def render_exams_page():
                 return msg, gr.update(visible=True), rows, gr.update(choices=choices), files, subject, teacher, year
 
         def handle_read_content(record_id):
-            """讀取選定考題，同時準備好純文字結果與原始版面預覽 HTML"""
+            """讀取選定考題，同時準備好純文字結果、原始版面預覽 HTML 與已儲存之切割題目（如有）"""
             if not record_id:
                 banner = """<div style="padding: 10px 14px; background: #FEF3C7; border: 1px solid #FCD34D; color: #92400E; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
                     ⚠️ 請先從下拉選單中選擇要讀取的考題檔案！
@@ -234,7 +345,7 @@ def render_exams_page():
                     <div style="font-size: 14px;">請先選擇一份考題並點擊載入。</div>
                 </div>
                 """
-                return banner, gr.update(visible=True), empty_html, ""
+                return banner, gr.update(visible=True), empty_html, "", _render_questions_html([], {})
 
             records = ExamService.get_all_exams()
             target = next((r for r in records if r["id"] == record_id), None)
@@ -243,7 +354,7 @@ def render_exams_page():
                 banner = """<div style="padding: 10px 14px; background: #FEE2E2; border: 1px solid #FCA5A5; color: #991B1B; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
                     ❌ 找不到該考題記錄，可能已被刪除！
                 </div>"""
-                return banner, gr.update(visible=True), "", ""
+                return banner, gr.update(visible=True), "", "", _render_questions_html([], {})
 
             file_path = target.get("file_path", "")
             filename = target.get("filename", "")
@@ -256,12 +367,10 @@ def render_exams_page():
             # 呼叫解析服務獲取純文字
             result = DocumentParserService.parse_exam_file(file_path)
 
-            # 構建原始考卷預覽 HTML
+            # 構建原始考卷預覽 HTML (URL 編碼絕對路徑)
             if ext == ".pdf":
-                # 將反斜線轉為正斜線，並做 URL 編碼避免檔名中文或空格導致瀏覽器 404
                 norm_path = os.path.abspath(file_path).replace("\\", "/")
                 encoded_path = quote(norm_path, safe="/:")
-                # Gradio 6.x 中，靜態檔案端點為 /gradio_api/file=
                 pdf_preview_content = f"""
                 <div style="width: 100%; border-radius: 8px; overflow: hidden; border: 1px solid #CBD5E1; background: #525659;">
                     <div style="padding: 8px 14px; background: #1E293B; color: #F8FAFC; font-size: 13px; display: flex; justify-content: space-between; align-items: center;">
@@ -279,7 +388,6 @@ def render_exams_page():
                 </div>
                 """
             else:
-                # DOCX 提示
                 pdf_preview_content = f"""
                 <div style="padding: 50px 20px; text-align: center; background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; color: #64748B;">
                     <div style="font-size: 36px; margin-bottom: 8px;">📝</div>
@@ -289,6 +397,24 @@ def render_exams_page():
                     </div>
                 </div>
                 """
+
+            # 讀取該考卷是否已有先前切割的題目
+            saved_questions = QuestionService.get_questions_by_exam_id(record_id)
+            stats = {}
+            if saved_questions:
+                type_counts = {}
+                needs_review = 0
+                for q in saved_questions:
+                    t = q["question_type"]
+                    type_counts[t] = type_counts.get(t, 0) + 1
+                    if "待確認" in q.get("confidence", "") or t == "其他／待確認":
+                        needs_review += 1
+                stats = {
+                    "total_questions": len(saved_questions),
+                    "type_counts": type_counts,
+                    "needs_review_count": needs_review
+                }
+            q_html = _render_questions_html(saved_questions, stats)
 
             if result["success"]:
                 file_type = result.get("file_type", "")
@@ -307,32 +433,68 @@ def render_exams_page():
                         🏷️ <b>類型：</b> {exam_type}
                     </div>
                     <div style="color: #6B7280; font-size: 12px; margin-top: 4px;">
-                        📊 統計資訊：已提取 <b>{char_count}</b> 個字元（{extra_info}）。您可以自由切換下方的「文字辨識模式」或「原始考卷預覽」。
+                        📊 統計資訊：已提取 <b>{char_count}</b> 個字元（{extra_info}）。您可以切換預覽模式，或點擊「開始辨識題目」進行單題切割。
                     </div>
                 </div>"""
-                return banner, gr.update(visible=True), pdf_preview_content, result["text"]
+                return banner, gr.update(visible=True), pdf_preview_content, result["text"], q_html
             else:
                 error_msg = result.get("error", "未知讀取錯誤")
                 banner = f"""<div style="padding: 12px 16px; background: #FEF2F2; border: 1px solid #FCA5A5; color: #991B1B; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
+                    <div style="font-weight: 700; font-size: 14px; margin-bottom: 4px;">⚠️ 考題讀取警示</div>
+                    <div style="font-size: 12px; color: #B91C1C;">⚠️ <b>說明：</b> {error_msg}</div>
+                </div>"""
+                return banner, gr.update(visible=True), pdf_preview_content, result.get("text", ""), q_html
+
+        def handle_split_questions(record_id):
+            """觸發題目切割與題型辨識核心邏輯"""
+            if not record_id:
+                banner = """<div style="padding: 10px 14px; background: #FEF3C7; border: 1px solid #FCD34D; color: #92400E; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
+                    ⚠️ 請先從下拉選單中選擇要辨識的考題！
+                </div>"""
+                return banner, gr.update(visible=True), _render_questions_html([], {})
+
+            records = ExamService.get_all_exams()
+            target = next((r for r in records if r["id"] == record_id), None)
+            if not target:
+                banner = """<div style="padding: 10px 14px; background: #FEE2E2; border: 1px solid #FCA5A5; color: #991B1B; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
+                    ❌ 找不到該考題記錄！
+                </div>"""
+                return banner, gr.update(visible=True), _render_questions_html([], {})
+
+            file_path = target.get("file_path", "")
+            parse_result = DocumentParserService.parse_exam_file(file_path)
+
+            if not parse_result["success"]:
+                banner = f"""<div style="padding: 10px 14px; background: #FEE2E2; border: 1px solid #FCA5A5; color: #991B1B; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
+                    ❌ 無法辨識文字：{parse_result.get('error', '未知錯誤')}
+                </div>"""
+                return banner, gr.update(visible=True), _render_questions_html([], {})
+
+            # 呼叫題目切割服務
+            split_result = QuestionService.identify_and_save_exam_questions(record_id, parse_result["text"])
+
+            if split_result["success"]:
+                questions = split_result["questions"]
+                stats = split_result["stats"]
+                q_html = _render_questions_html(questions, stats)
+
+                banner = f"""<div style="padding: 12px 16px; background: #EEF2FF; border: 1px solid #C7D2FE; color: #3730A3; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
                     <div style="font-weight: 700; font-size: 14px; margin-bottom: 4px;">
-                        ⚠️ 考題讀取警示
+                        🎉 {split_result['message']}
                     </div>
-                    <div style="color: #374151; font-size: 13px; margin-bottom: 4px;">
-                        📄 <b>檔案名稱：</b> {filename} &nbsp;|&nbsp; 
-                        📚 <b>科目：</b> {subject} &nbsp;|&nbsp; 
-                        📅 <b>年份：</b> {year} 年
-                    </div>
-                    <div style="font-size: 12px; color: #B91C1C;">
-                        ⚠️ <b>說明：</b> {error_msg}
+                    <div style="font-size: 12px; color: #4338CA;">
+                        題目已結構化切割並儲存。包含題號、題型判定、選項解析與所在頁碼，可往下滾動檢驗每道題目！
                     </div>
                 </div>"""
-                return banner, gr.update(visible=True), pdf_preview_content, result.get("text", "")
+                return banner, gr.update(visible=True), q_html
+            else:
+                banner = f"""<div style="padding: 10px 14px; background: #FEE2E2; border: 1px solid #FCA5A5; color: #991B1B; border-radius: 8px; font-size: 13px; margin-bottom: 12px;">
+                    ❌ 切割失敗：{split_result['message']}
+                </div>"""
+                return banner, gr.update(visible=True), _render_questions_html([], {})
 
         def handle_switch_mode(selected_mode):
-            """
-            即時切換文字辨識模式與原始預覽模式容器的 visible 屬性
-            不需重新載入檔案，共用現有資料
-            """
+            """即時切換文字辨識模式與原始預覽模式容器的 visible 屬性"""
             if selected_mode == "文字辨識模式":
                 return gr.update(visible=True), gr.update(visible=False)
             else:
@@ -345,7 +507,7 @@ def render_exams_page():
                     ⚠️ 請先從下拉選單中選擇要刪除的考題！
                 </div>"""
                 rows, choices = _format_exam_table_data()
-                return banner, gr.update(visible=True), rows, gr.update(choices=choices, value=None), gr.update(value=""), ""
+                return banner, gr.update(visible=True), rows, gr.update(choices=choices, value=None), gr.update(value=""), "", _render_questions_html([], {})
 
             res = ExamService.delete_exam_by_id(record_id)
             rows, choices = _format_exam_table_data()
@@ -364,7 +526,7 @@ def render_exams_page():
                     ❌ 刪除失敗：{res['message']}
                 </div>"""
 
-            return banner, gr.update(visible=True), rows, gr.update(choices=choices, value=None), empty_html, ""
+            return banner, gr.update(visible=True), rows, gr.update(choices=choices, value=None), empty_html, "", _render_questions_html([], {})
 
         def handle_clear():
             """清空表單與提示"""
@@ -377,14 +539,21 @@ def render_exams_page():
             outputs=[status_output, status_output, table_output, target_dropdown, file_input, subject_input, teacher_input, year_input]
         )
 
-        # 綁定載入考題內容按鈕 (輸出至 狀態橫幅、PDF 原生檢視器、純文字框)
+        # 綁定載入考題內容按鈕
         read_btn.click(
             fn=handle_read_content,
             inputs=[target_dropdown],
-            outputs=[parse_status_banner, parse_status_banner, pdf_viewer_html, exam_text_display]
+            outputs=[parse_status_banner, parse_status_banner, pdf_viewer_html, exam_text_display, questions_display_html]
         )
 
-        # 綁定檢視模式切換器 (切換兩個容器的 visible 屬性)
+        # 綁定開始辨識題目按鈕
+        split_btn.click(
+            fn=handle_split_questions,
+            inputs=[target_dropdown],
+            outputs=[split_status_banner, split_status_banner, questions_display_html]
+        )
+
+        # 綁定檢視模式切換器
         view_mode_selector.change(
             fn=handle_switch_mode,
             inputs=[view_mode_selector],
@@ -395,7 +564,7 @@ def render_exams_page():
         delete_btn.click(
             fn=handle_delete,
             inputs=[target_dropdown],
-            outputs=[parse_status_banner, parse_status_banner, table_output, target_dropdown, pdf_viewer_html, exam_text_display]
+            outputs=[parse_status_banner, parse_status_banner, table_output, target_dropdown, pdf_viewer_html, exam_text_display, questions_display_html]
         )
 
         # 綁定清空按鈕

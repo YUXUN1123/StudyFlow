@@ -163,6 +163,13 @@ class ExamService:
         new_records = [r for r in current_records if r["id"] != record_id]
         cls._save_metadata(new_records)
 
+        # 同步刪除已切割的題目資料
+        try:
+            from .question_service import QuestionService
+            QuestionService.delete_questions_by_exam_id(record_id)
+        except Exception as e:
+            print(f"[ExamService] 清理題目紀錄失敗: {e}")
+
         return {
             "success": True,
             "message": f"已成功刪除考題：{target_record.get('filename')}（{target_record.get('subject')}）"
