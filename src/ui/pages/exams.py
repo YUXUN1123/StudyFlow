@@ -766,60 +766,61 @@ def render_exams_page():
 
                 edit_meta_status = gr.HTML(visible=False)
 
-            # 檢視模式切換選項
-            with gr.Row():
-                view_mode_selector = gr.Radio(
-                    choices=["文字辨識模式", "原始考卷預覽"],
-                    value="文字辨識模式",
-                    label="切換檢視模式",
-                    interactive=True
-                )
-            
             # 解析狀態與中繼資訊橫幅
             parse_status_banner = gr.HTML(visible=False)
 
-            # 檢視模式容器 1：文字辨識模式
-            with gr.Column(visible=True) as text_mode_container:
-                exam_text_display = gr.Textbox(
-                    label="考題純文字內容 (依閱讀順序排版)",
-                    lines=16,
-                    placeholder="選取上方考題後點擊「載入考題內容」，此處將展示程式萃取並重新排版後的文字內容...",
-                    interactive=False,
+            # 摺疊區塊：整合「原始考卷預覽」、「文字辨識模式」與「題目辨識與切割成果」
+            with gr.Accordion("📂 展開查看考題內容預覽與辨識切割成果（點擊展開／收合）", open=False):
+                # 檢視模式切換選項
+                with gr.Row():
+                    view_mode_selector = gr.Radio(
+                        choices=["文字辨識模式", "原始考卷預覽"],
+                        value="文字辨識模式",
+                        label="切換檢視模式",
+                        interactive=True
+                    )
+
+                # 檢視模式容器 1：文字辨識模式
+                with gr.Column(visible=True) as text_mode_container:
+                    exam_text_display = gr.Textbox(
+                        label="考題純文字內容 (依閱讀順序排版)",
+                        lines=16,
+                        placeholder="選取上方考題後點擊「載入考題內容」，此處將展示程式萃取並重新排版後的文字內容...",
+                        interactive=False,
+                        visible=True
+                    )
+
+                # 檢視模式容器 2：原始考卷預覽
+                with gr.Column(visible=False) as original_mode_container:
+                    pdf_viewer_html = gr.HTML(
+                        value="""
+                        <div style="padding: 40px 20px; text-align: center; background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; color: #64748B;">
+                            <div style="font-size: 32px; margin-bottom: 8px;">📄</div>
+                            <div style="font-size: 15px; font-weight: 600; color: #334155;">尚未載入考卷</div>
+                            <div style="font-size: 13px; margin-top: 4px;">請在上方選擇一份 PDF 考題並點擊「載入考題內容」，系統將在此處呈現完整原始試卷排版。</div>
+                        </div>
+                        """,
+                        visible=True
+                    )
+
+                # 考題辨識與切割展示區塊
+                gr.HTML("""
+                <div style="margin-top: 20px; margin-bottom: 8px; border-top: 1px dashed #CBD5E1; padding-top: 14px; display: flex; justify-content: space-between; align-items: center;">
+                    <div style="font-size: 14px; font-weight: 700; color: #1E293B;">🧩 考題辨識與切割成果</div>
+                    <span style="font-size: 12px; color: #6366F1; font-weight: 600;">Python 規則結構化引擎</span>
+                </div>
+                """)
+
+                # 切割提示狀態
+                split_status_banner = gr.HTML(visible=False)
+
+                # 題目切割展示容器
+                questions_display_html = gr.HTML(
+                    value=_render_questions_html([], {}),
                     visible=True
                 )
 
-            # 檢視模式容器 2：原始考卷預覽
-            with gr.Column(visible=False) as original_mode_container:
-                pdf_viewer_html = gr.HTML(
-                    value="""
-                    <div style="padding: 40px 20px; text-align: center; background: #F8FAFC; border: 1px dashed #CBD5E1; border-radius: 8px; color: #64748B;">
-                        <div style="font-size: 32px; margin-bottom: 8px;">📄</div>
-                        <div style="font-size: 15px; font-weight: 600; color: #334155;">尚未載入考卷</div>
-                        <div style="font-size: 13px; margin-top: 4px;">請在上方選擇一份 PDF 考題並點擊「載入考題內容」，系統將在此處呈現完整原始試卷排版。</div>
-                    </div>
-                    """,
-                    visible=True
-                )
-
-        # 4. 考題辨識與切割展示區塊 (核心新增)
-        with gr.Group(elem_classes=["sf-card"]):
-            gr.HTML("""
-            <div class="sf-card-header" style="margin-bottom: 12px;">
-                <h3 class="sf-card-title">🧩 考題辨識與切割成果</h3>
-                <span style="font-size: 12px; color: #6366F1; font-weight: 600;">Python 規則結構化引擎</span>
-            </div>
-            """)
-
-            # 切割提示狀態
-            split_status_banner = gr.HTML(visible=False)
-
-            # 題目切割展示容器
-            questions_display_html = gr.HTML(
-                value=_render_questions_html([], {}),
-                visible=True
-            )
-
-        # 5. 教師考題分析 (基礎統計引擎面板)
+        # 4. 教師考題分析 (基礎統計引擎面板)
         with gr.Group(elem_classes=["sf-card"]):
             gr.HTML("""
             <div class="sf-card-header" style="margin-bottom: 12px;">
@@ -879,29 +880,30 @@ def render_exams_page():
                 visible=True
             )
 
-            # 題目明細反查追溯區塊
-            gr.HTML("""
-            <div style="margin-top: 16px; margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center;">
-                <div style="font-size: 14px; font-weight: 700; color: #1E293B;">🔍 統計題目明細反查清單</div>
-                <span style="font-size: 12px; color: #64748B;">點選統計數字後可反查題目原始內容與頁碼</span>
-            </div>
-            """)
+            # 題目明細反查追溯區塊（可摺疊設計，預設收合以保持版面簡潔）
+            with gr.Accordion("📋 展開查看題型詳細題目清單與反查明細（點擊展開／收合）", open=False):
+                gr.HTML("""
+                <div style="margin-bottom: 8px; display: flex; justify-content: space-between; align-items: center;">
+                    <div style="font-size: 13px; font-weight: 700; color: #1E293B;">🔍 統計題目明細反查清單</div>
+                    <span style="font-size: 12px; color: #64748B;">支援依題型即時切換過濾，點選可反查題目原始內容與頁碼</span>
+                </div>
+                """)
 
-            with gr.Row():
-                filter_qtype_radio = gr.Radio(
-                    choices=["全部題型", "選擇題", "計算題", "是非題", "填充題", "問答題", "其他／待確認"],
-                    value="全部題型",
-                    label="依題型篩選明細",
-                    interactive=True
+                with gr.Row():
+                    filter_qtype_radio = gr.Radio(
+                        choices=["全部題型", "選擇題", "計算題", "是非題", "填充題", "問答題", "其他／待確認"],
+                        value="全部題型",
+                        label="依題型篩選明細",
+                        interactive=True
+                    )
+
+                analysis_questions_table = gr.Dataframe(
+                    headers=["題號標題", "題型", "配分", "頁碼", "來源考卷", "學年度", "題目內容摘要"],
+                    datatype=["str", "str", "str", "str", "str", "str", "str"],
+                    value=[],
+                    interactive=False,
+                    wrap=True
                 )
-
-            analysis_questions_table = gr.Dataframe(
-                headers=["題號標題", "題型", "配分", "頁碼", "來源考卷", "學年度", "題目內容摘要"],
-                datatype=["str", "str", "str", "str", "str", "str", "str"],
-                value=[],
-                interactive=False,
-                wrap=True
-            )
 
             # 隱藏 state 儲存當前分析的所有詳細題目，供前端快速切換題型過濾
             current_detailed_questions_state = gr.State(value=[])
