@@ -406,6 +406,7 @@ def _render_ai_analysis_html(ai_data: Dict[str, Any], filter_desc: str) -> str:
     api_notice = ai_data.get("api_notice", "")
     notice = ai_data.get("data_sufficiency_notice", {})
     knowledge_points = ai_data.get("knowledge_points", [])
+    extended_concepts = ai_data.get("extended_concepts", [])
     important_formulas = ai_data.get("important_formulas", [])
     key_terms = ai_data.get("key_terms", [])
     question_methods = ai_data.get("question_methods", [])
@@ -471,11 +472,14 @@ def _render_ai_analysis_html(ai_data: Dict[str, Any], filter_desc: str) -> str:
         purpose = f.get("purpose", "")
         freq = f.get("frequency", 0)
         qs = f.get("questions", [])
+        status = f.get("status", "確定使用")
+
+        status_badge = '<span class="sf-badge badge-warning" style="font-size: 11px;">⚠️ 待人工確認</span>' if status == "待人工確認" else '<span class="sf-badge badge-success" style="font-size: 11px;">✅ 確定使用</span>'
 
         # 顯示題目編號與其在該題之具體用途
         q_badges_list = []
         for q in qs:
-            app_note = q.get("application", "")
+            app_note = q.get("specific_usage", "") or q.get("application", "")
             title_text = f"{q.get('display_number')}: {app_note}" if app_note else q.get("display_number", "")
             q_badges_list.append(
                 f'<span style="padding: 2px 8px; background: #FEF3C7; border: 1px solid #FDE68A; border-radius: 4px; font-size: 11px; color: #92400E; margin-right: 4px; margin-bottom: 4px; display: inline-block;" title="{title_text}">{q.get("display_number")} (p.{q.get("page")})</span>'
@@ -486,7 +490,10 @@ def _render_ai_analysis_html(ai_data: Dict[str, Any], filter_desc: str) -> str:
         <div style="padding: 12px 14px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 10px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                 <span style="font-size: 14px; font-weight: 700; color: #92400E;">📐 {name}</span>
-                <span class="sf-badge badge-warning" style="font-size: 11px;">應用 {freq} 題</span>
+                <div style="display: flex; align-items: center; gap: 6px;">
+                    {status_badge}
+                    <span class="sf-badge badge-warning" style="font-size: 11px;">應用 {freq} 題</span>
+                </div>
             </div>
             <div style="padding: 6px 10px; background: #FFFBEB; border: 1px dashed #FCD34D; border-radius: 4px; font-family: 'Fira Code', monospace; font-size: 12px; color: #78350F; margin-bottom: 6px;">
                 {formula}
@@ -499,7 +506,29 @@ def _render_ai_analysis_html(ai_data: Dict[str, Any], filter_desc: str) -> str:
         </div>
         """)
 
-    # 4. 專有名詞清單
+    # 4. 延伸涉及概念清單 (作為次要/輔助考點之概念，不混入主要考點)
+    ext_cards = []
+    for ext in extended_concepts:
+        name = ext.get("name", "")
+        freq = ext.get("frequency", 0)
+        qs = ext.get("questions", [])
+        q_badges = "".join([
+            f'<span style="padding: 2px 8px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 4px; font-size: 11px; color: #475569; margin-right: 4px; margin-bottom: 4px; display: inline-block;">{q.get("display_number")} (p.{q.get("page")})</span>'
+            for q in qs
+        ])
+        ext_cards.append(f"""
+        <div style="padding: 8px 12px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px; margin-bottom: 6px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
+            <div>
+                <span style="font-size: 12px; font-weight: 600; color: #334155;">🔹 {name}</span>
+                <span style="font-size: 11px; color: #94A3B8; margin-left: 6px;">(延伸涉及 {freq} 題)</span>
+            </div>
+            <div style="display: flex; flex-wrap: wrap; gap: 4px;">
+                {q_badges}
+            </div>
+        </div>
+        """)
+
+    # 5. 專有名詞清單
     term_cards = []
     for t in key_terms:
         term = t.get("term", "")
@@ -526,7 +555,7 @@ def _render_ai_analysis_html(ai_data: Dict[str, Any], filter_desc: str) -> str:
         </div>
         """)
 
-    # 5. 出題方式評估
+    # 6. 出題方式評估
     method_bars = []
     color_map = {
         "觀念理解": "#3B82F6",
@@ -590,7 +619,15 @@ def _render_ai_analysis_html(ai_data: Dict[str, Any], filter_desc: str) -> str:
             </div>
         </div>
 
-        <!-- 區塊 3：重要專有名詞概念 -->
+        <!-- 區塊 3：延伸涉及之輔助概念 (不混入主要考點) -->
+        <div style="padding: 14px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 16px;">
+            <div style="font-size: 14px; font-weight: 700; color: #1E293B; margin-bottom: 8px;">🌱 延伸涉及之輔助概念清單 (次要考點，非核心獨立題型)</div>
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 8px;">
+                {"".join(ext_cards)}
+            </div>
+        </div>
+
+        <!-- 區塊 4：重要專有名詞概念 -->
         <div style="padding: 14px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px;">
             <div style="font-size: 14px; font-weight: 700; color: #1E293B; margin-bottom: 10px;">📖 考卷出現之核心專有名詞與意義</div>
             {"".join(term_cards)}

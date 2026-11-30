@@ -289,52 +289,61 @@ class AIAnalysisService:
             elif q_num == "20":
                 primary_topic = "周延事件與等可能機率 (Collectively Exhaustive & Equally Likely Events)"
                 secondary_topics = ["互斥與周延定義 (Mutually Exhaustive Axioms)"]
+                confidence = "高信心"
                 formulas_used.append({
-                    "name": "等可能周延機率關係",
-                    "formula": "P(A) + P(B) ≥ 1 (若互斥則 P(A) = P(B) = 0.5)",
-                    "purpose": "探討兩等可能事件在周延條件下是否能唯一確定機率"
+                    "name": "等可能周延機率關係 (公理定義)",
+                    "formula": "P(A ∪ B) = 1, P(A) = P(B); 若未聲明互斥，則 P(A) 無法單獨求得確切值",
+                    "purpose": "探討兩等可能事件在周延條件下是否能唯一確定機率（嚴謹判定：因未給定是否互斥，不能直接推論 P(A)=0.5）",
+                    "status": "確定使用"
                 })
                 key_evidence = "two equally likely events A and B are collectively exhaustive, what is the probability that event A occurs? Cannot be determined"
-                reasoning = "題目僅給等可能 P(A)=P(B) 與周延 P(A∪B)=1，但未說明是否互斥，測驗周延定義之精準辨識"
+                reasoning = "題目僅給定等可能 P(A)=P(B) 與周延 P(A∪B)=1，但未聲明兩事件互斥。若非互斥則 0.5 ≤ P(A) ≤ 1.0，故答案為 Cannot be determined。嚴守數學公理，不假定額外條件"
                 method = "觀念理解"
 
         elif is_calc:
             if q_num == "1":
                 primary_topic = "分段機率質量/密度函數與條件機率 (Piecewise Probability & Conditional Probability)"
                 secondary_topics = ["離散隨機變數標準差 (Standard Deviation σX)"]
+                confidence = "待人工確認"
                 formulas_used.append({
                     "name": "條件機率比值公式",
                     "formula": "P(X > 1 | X < 4) = P(1 < X < 4) / P(X < 4)",
-                    "purpose": "在分段機率函數定義下求限定區間之條件機率"
+                    "purpose": "在分段機率函數定義下求限定區間之條件機率",
+                    "status": "確定使用"
                 })
                 formulas_used.append({
-                    "name": "隨機變數標準差公式",
+                    "name": "隨機變數標準差公式 (待人工確認)",
                     "formula": "σ_X = √[ E(X^2) - (E(X))^2 ]",
-                    "purpose": "計算分段隨機變數 X 的標準差 σX"
+                    "purpose": "題目要求求 σX，但 PDF 原始文字擷取中 f(x) 分段算式出現重疊與缺失 (例如 6𝑋2 / 31𝑋! 排版錯亂)，公式計算需人工確認原題式子",
+                    "status": "待人工確認"
                 })
-                key_evidence = "f(x)={ 31𝑋! } find P（X>1｜X<4）＝?(4%) and σX=?(4%)"
-                reasoning = "題目給定分段函數定義，要求求解條件機率 P(X>1|X<4) 與隨機變數標準差 σX"
+                key_evidence = "6𝑋2 𝑋= 1,2,3,4 f(x)={ 31𝑋! } find P（X>1｜X<4）＝?(4%) and σX=?(4%)"
+                reasoning = "題目題幹明確要求求解條件機率 P(X>1|X<4) 與標準差 σX。但因 PDF 擷取時分段函數之階乘或次方符號重疊，計算具體數值前建議由教師核對原始試卷"
                 method = "跨觀念整合"
 
             elif q_num == "2":
                 primary_topic = "分段隨機變數期望值 (Expected Value of Piecewise Variables)"
                 secondary_topics = ["期望值積分/加總定義 (Expected Value Definition)"]
+                confidence = "待人工確認"
                 formulas_used.append({
-                    "name": "隨機變數期望值公式",
+                    "name": "隨機變數期望值公式 (待人工確認)",
                     "formula": "E(X) = ∫ x * f(x) dx + Σ x * P(X=x)",
-                    "purpose": "針對分段區間 (1 < x < 3) 及單點 (X = 3) 計算複合期望值 E(X)"
+                    "purpose": "針對分段區間 (1 < x < 3) 及單點 (X = 3) 計算複合期望值 E(X)，但題幹 PDF 擷取之常數與機率總和需核對",
+                    "status": "待人工確認"
                 })
                 key_evidence = "f(x)={ 0.3 1 < 𝑥< 3} find E(X)=? 0.3 𝑋= 3"
-                reasoning = "測驗分段機率密度/離散混合函數之期望值 E(X) 求解計算"
+                reasoning = "題目測驗分段機率分佈之期望值 E(X) 求解。由於 PDF 原始分段算式中各段機率加總或連續常數可能未完整擷取，標記待人工確認"
                 method = "公式計算"
 
             elif q_num == "3":
                 primary_topic = "貝氏定理與偽陽性檢驗 (Bayes' Theorem & False Positive)"
                 secondary_topics = ["條件機率 (Conditional Probability)", "全機率定理 (Law of Total Probability)"]
+                confidence = "高信心"
                 formulas_used.append({
                     "name": "貝氏定理後驗機率公式 (Bayes' Formula)",
                     "formula": "P(Disease^c | Positive) = [ P(Pos | Dis^c) * P(Dis^c) ] / P(Pos)",
-                    "purpose": "由檢驗準確度與盛行率 5%，逆推檢驗陽性者實際未患病 (偽陽性) 之機率"
+                    "purpose": "由檢驗準確度與盛行率 5%，逆推檢驗陽性者實際未患病 (偽陽性) 之機率",
+                    "status": "確定使用"
                 })
                 key_evidence = "virus is 98% accurate for positive cases and 97% accurate for negative cases... 5% of people have this virus. If a person tests positive, probability does not have the virus"
                 reasoning = "標準醫學/檢測診斷題型，利用檢測敏感度、特異度與事前機率，以貝氏定理求事後機率"
@@ -343,10 +352,12 @@ class AIAnalysisService:
             elif q_num == "4":
                 primary_topic = "貝氏定理與事後機率更新 (Bayes' Theorem & Geological Exploration)"
                 secondary_topics = ["全機率定理 (Law of Total Probability)"]
+                confidence = "高信心"
                 formulas_used.append({
                     "name": "貝氏定理事後機率公式",
                     "formula": "P(Gold | Survey) = [ P(Survey | Gold) * P(Gold) ] / P(Survey)",
-                    "purpose": "由探勘成功率事前 30% 及探勘調查歷史紀錄，評估經細部調查後產金的修正機率"
+                    "purpose": "由探勘成功率事前 30% 及探勘調查歷史紀錄，評估經細部調查後產金的修正機率",
+                    "status": "確定使用"
                 })
                 key_evidence = "30% chance of finding gold... 70% of successful sites had detailed surveys, while 25% of unsuccessful sites had detailed surveys. Given detailed survey, chance it will be successful"
                 reasoning = "金礦探勘地質評估情境，已知調查條件下更新探勘成功的事後機率 (貝氏定理應用)"
@@ -355,15 +366,18 @@ class AIAnalysisService:
             elif q_num == "5":
                 primary_topic = "共變異數與投資組合風險 (Covariance & Portfolio Risk)"
                 secondary_topics = ["兩資產投資組合標準差 (Portfolio Standard Deviation)"]
+                confidence = "高信心"
                 formulas_used.append({
                     "name": "兩隨機變數共變異數 (Covariance)",
                     "formula": "Cov(X, Y) = Σ [ P(s) * (X_s - E(X)) * (Y_s - E(Y)) ]",
-                    "purpose": "(1) 利用三種景氣機率與對應兩檔基金報酬率計算共變異數"
+                    "purpose": "(1) 利用三種景氣機率與對應兩檔基金報酬率計算共變異數",
+                    "status": "確定使用"
                 })
                 formulas_used.append({
                     "name": "兩資產投資組合標準差 (Portfolio Risk)",
                     "formula": "σ_p = √[ w_X^2 * σ_X^2 + w_Y^2 * σ_Y^2 + 2 * w_X * w_Y * Cov(X, Y) ]",
-                    "purpose": "(2) 針對 50%-50% 投資組合配置權重計算組合報酬標準差"
+                    "purpose": "(2) 針對 50%-50% 投資組合配置權重計算組合報酬標準差",
+                    "status": "確定使用"
                 })
                 key_evidence = "(1). Compute the covariance. (2). 50% in Investment X and 50% in Investment Y, Compute standard deviation... Prob. Economic Condition Passive Fund X Aggressive Fund Y"
                 reasoning = "具備完整經濟情境機率表，第一子題求共變異數 Cov(X,Y)，第二子題求 50/50 組合標準差"
@@ -372,10 +386,12 @@ class AIAnalysisService:
             elif q_num == "6":
                 primary_topic = "五數綜合摘要與盒狀圖 (Five-Number Summary & Boxplot)"
                 secondary_topics = ["資料排序與中位數 (Data Sorting & Quartiles)"]
+                confidence = "高信心"
                 formulas_used.append({
                     "name": "五數綜合摘要位置 (Five-Number Summary Positions)",
                     "formula": "Min, Q1, Median (Q2), Q3, Max",
-                    "purpose": "(1) 計算 11 筆麥片碳水化合物樣本之五數摘要值並 (2) 繪製箱形圖"
+                    "purpose": "(1) 計算 11 筆麥片碳水化合物樣本之五數摘要值並 (2) 繪製箱形圖",
+                    "status": "確定使用"
                 })
                 key_evidence = "11 15 23 29 19 22 21 20 15 25 17 ... (1). The five-number summary consists of ... (2). Construct a boxplot"
                 reasoning = "給予原始 11 筆樣本數據，測驗計算五數摘要 (Min, Q1, Median, Q3, Max) 與建構盒狀圖"
@@ -384,10 +400,12 @@ class AIAnalysisService:
             elif q_num == "7":
                 primary_topic = "條件機率與全機率定理 (Conditional Probability & Total Probability)"
                 secondary_topics = ["貝氏定理基礎應用 (Bayes' Application in Packaging)"]
+                confidence = "高信心"
                 formulas_used.append({
                     "name": "條件機率定義公式",
                     "formula": "P(A | Bad) = P(A ∩ Bad) / P(Bad)",
-                    "purpose": "(1) 求選到密封不良品來自機器 A 之機率；(2) 求來自機器 A 條件下密封不良之機率"
+                    "purpose": "(1) 求選到密封不良品來自機器 A 之機率；(2) 求來自機器 A 條件下密封不良之機率",
+                    "status": "確定使用"
                 })
                 key_evidence = "Machine A 60%, Machine B 40%... 4% improperly sealed... 3% are from Machine A and improperly sealed... (1). If improperly sealed, came from machine A (2). If came from Machine A, improperly sealed"
                 reasoning = "肉品包裝機產量與不良率情境，互換條件事件與結論事件，測驗條件機率定義運算"
@@ -396,10 +414,12 @@ class AIAnalysisService:
             elif q_num == "8":
                 primary_topic = "超幾何分配 (Hypergeometric Distribution)"
                 secondary_topics = ["組合計數 (Combinations Counting)"]
+                confidence = "高信心"
                 formulas_used.append({
                     "name": "超幾何分配機率質量函數 (Hypergeometric PMF)",
                     "formula": "P(X = k) = [ C(K, k) * C(N - K, n - k) ] / C(N, n)",
-                    "purpose": "母體 N=90 (Arkansas 50, Utah 40)，不放回抽出 n=12 人，寫出恰好 5 人或至少 3 人來自 Arkansas 之算式"
+                    "purpose": "母體 N=90 (Arkansas 50, Utah 40)，不放回抽出 n=12 人，寫出恰好 5 人或至少 3 人來自 Arkansas 之算式",
+                    "status": "確定使用"
                 })
                 key_evidence = "Arkansas plant has 50 employees; Utah has 40 employees. A random sample of 12 employees was selected... (1). exactly five from Arkansas? (2). at least three from Arkansas?"
                 reasoning = "有限母體總數 N=90 (兩廠分別為 50 與 40 人)，不放回隨機抽樣 n=12 人，要求寫出特定廠區人數之超幾何機率算式"
@@ -408,10 +428,12 @@ class AIAnalysisService:
             elif q_num == "9":
                 primary_topic = "卜瓦松分配 (Poisson Distribution)"
                 secondary_topics = ["時段期望值轉換 (Rate Scaling & Expected Number)"]
+                confidence = "高信心"
                 formulas_used.append({
                     "name": "卜瓦松分配機率質量函數 (Poisson PMF)",
                     "formula": "P(X = k) = (λ^k * e^(-λ)) / k!",
-                    "purpose": "將每小時 50 通轉換為 6 分鐘期望值 λ=5 通，寫出 6 分鐘內恰接 3 通電話之機率算式"
+                    "purpose": "將每小時 50 通轉換為 6 分鐘期望值 λ=5 通，寫出 6 分鐘內恰接 3 通電話之機率算式",
+                    "status": "確定使用"
                 })
                 key_evidence = "Phone calls arrive at the rate of 50 per hour... 6- minute period... (1). expected number of calls in 6-minute period? (2). probability of receiving exactly three calls"
                 reasoning = "稀有事件以固定平均速率 (50通/小時) 隨機到達，(1) 子題求 6 分鐘期望值 (λ=5)，(2) 子題求特定次數之卜瓦松機率"
@@ -420,25 +442,29 @@ class AIAnalysisService:
             elif q_num == "10":
                 primary_topic = "二項分配 (Binomial Distribution)"
                 secondary_topics = ["獨立試驗互補機率 (Independent Trials & At Least One)"]
+                confidence = "高信心"
                 formulas_used.append({
                     "name": "二項分配機率公式與互補事件",
                     "formula": "P(X = 3) = p^3 ; P(X ≥ 1) = 1 - (1 - p)^3",
-                    "purpose": "(1) 計算 3 家獨立新公司皆成功機率；(2) 利用補集 1-(1-p)^3 求至少 1 家成功機率"
+                    "purpose": "(1) 計算 3 家獨立新公司皆成功機率；(2) 利用補集 1-(1-p)^3 求至少 1 家成功機率（原題明確交代不互相競爭且相對獨立，成功率皆固定為 60%，完全符合二項分配假設）",
+                    "status": "確定使用"
                 })
-                key_evidence = "new business succeeds 60% of the time. Suppose that 3 such businesses open (independent)... (1). all 3 succeed (2). at least 1 succeeds"
-                reasoning = "獨立重複 3 次二元成功/失敗試驗，成功率 p=0.6，測驗獨立全成功與至少一次成功的機率"
+                key_evidence = "new business succeeds 60% of the time. Suppose that 3 such businesses open (where they do not compete, so it is reasonable to believe that their relative successes would be independent)... (1). all 3 succeed (2). at least 1 succeeds"
+                reasoning = "題目明確給定試驗次數 n=3、成功機率固定 p=0.6，且原題括號特別強調『不互相競爭，其成功相互獨立』，嚴謹符合獨立重複二元試驗條件"
                 method = "情境應用"
 
             elif q_num == "11":
                 primary_topic = "離散隨機變數期望值與標準差 (Expected Value & Standard Deviation of Cost)"
                 secondary_topics = ["機率分佈建構 (Probability Distribution Construction)"]
+                confidence = "中信心"
                 formulas_used.append({
-                    "name": "隨機變數期望值與變異數公式",
+                    "name": "隨機變數期望值與變異數公式 (推論建構)",
                     "formula": "E(C) = Σ [ c * P(C = c) ]; σ_C = √[ E(C^2) - (E(C))^2 ]",
-                    "purpose": "依送修 0、1、2 次之機率與每次 $100 成本，計算年度維修花費的期望值與標準差"
+                    "purpose": "依送修 0、1、2 次之機率與每次 $100 成本計算花費期望值與標準差。原題給出修 1 次(0.5)、修 2 次(0.2)，但未明述修 0 次機率是否為互補 0.3，需由讀者依機率總和為 1 進行合理推論，標記中信心",
+                    "status": "推論使用 (需注意未明述修0次條件)"
                 })
                 key_evidence = "bicycle, dealer claimed cost $100 each time... repair once is 0.5, repair twice is 0.2... find expected value (3%) and standard deviation (3%)"
-                reasoning = "腳踏車送修次數情境題，建構維修費用機率分佈並計算年度維護成本的期望值與標準差"
+                reasoning = "送修次數情境題，給予修 1 次為 0.5、修 2 次為 0.2，並要求期望值與標準差。雖然統計學解法通常假設修 0 次機率為 1-0.5-0.2=0.3，但題幹文字未顯式寫出『最多修兩次』或『修0次機率為0.3』，屬於方向合理但條件需推論之題目，評定為中信心"
                 method = "情境應用"
 
         return {
@@ -520,11 +546,13 @@ class AIAnalysisService:
             # 3. 登記公式並約束關聯
             for f_info in ped["formulas_used"]:
                 f_name = f_info["name"]
+                f_status = f_info.get("status", "確定使用")
                 if f_name not in formula_map:
                     formula_map[f_name] = {
                         "name": f_name,
                         "formula": f_info["formula"],
                         "purpose": f_info["purpose"],
+                        "status": f_status,
                         "associated_topics": [p_topic],
                         "questions": []
                     }
@@ -532,7 +560,8 @@ class AIAnalysisService:
                     "display_number": q.get("display_number"),
                     "page": q.get("page", 1),
                     "exam_filename": q.get("exam_filename", ""),
-                    "specific_usage": f_info["purpose"]
+                    "specific_usage": f_info["purpose"],
+                    "status": f_status
                 })
 
             # 4. 出題方式登記
@@ -543,40 +572,60 @@ class AIAnalysisService:
                     break
 
         # 整理知識點清單
+        # 需求一：主要知識點清單「只顯示至少有一題被判定為主要考點的項目」，0 題者絕不出現在主要考點列表
+        # 輔助知識點另外整理為「延伸涉及概念 (extended_concepts)」，避免混淆
         knowledge_points = []
+        extended_concepts = []
+
         for t_name, t_data in topic_map.items():
             primary_qs = t_data["primary_questions"]
             sec_qs = t_data["secondary_questions"]
-            all_qs = primary_qs + sec_qs
             first_ev = t_data["evidence_list"][0] if t_data["evidence_list"] else None
             reasoning_summary = first_ev["reasoning"] if first_ev else "題目關鍵概念辨識"
 
-            knowledge_points.append({
-                "name": t_name,
-                "description": t_data["description"],
-                "frequency": len(primary_qs),                # 以主要考點出現次數作為主統計
-                "secondary_frequency": len(sec_qs),
-                "questions": primary_qs,
-                "secondary_questions": sec_qs,
-                "evidence_list": t_data["evidence_list"],
-                "reasoning": reasoning_summary
-            })
+            # 1. 若至少有 1 題以該知識點為主要考點，收錄進主要知識點
+            if len(primary_qs) > 0:
+                knowledge_points.append({
+                    "name": t_name,
+                    "description": t_data["description"],
+                    "frequency": len(primary_qs),                # 嚴格以主要考點題目數計算
+                    "secondary_frequency": len(sec_qs),
+                    "questions": primary_qs,
+                    "secondary_questions": sec_qs,
+                    "evidence_list": t_data["evidence_list"],
+                    "reasoning": reasoning_summary
+                })
+            # 2. 若該知識點未作為任何題目之主要考點，但有題目作為輔助/延伸涉及概念
+            elif len(sec_qs) > 0:
+                extended_concepts.append({
+                    "name": t_name,
+                    "description": t_data["description"],
+                    "frequency": len(sec_qs),
+                    "questions": sec_qs,
+                    "reasoning": f"出現在 {len(sec_qs)} 道題目的解題推導或背景條件中（作為輔助/次要涉及概念）"
+                })
 
         # 依主要考點題數降冪排序
         knowledge_points.sort(key=lambda x: (x["frequency"], x["secondary_frequency"]), reverse=True)
+        extended_concepts.sort(key=lambda x: x["frequency"], reverse=True)
 
         # 整理重要公式清單 (題號與次數由實際關聯資料精準計算)
         important_formulas = []
         for f_name, f_data in formula_map.items():
             f_qs = f_data["questions"]
+            # 判定該公式之確定性狀態：優先繼承自題目登記的 status
+            has_uncertain = any(q_item.get("status") == "待人工確認" or "待人工確認" in q_item.get("specific_usage", "") or "待人工確認" in f_name for q_item in f_qs)
+            formula_status = "待人工確認" if has_uncertain else "確定使用"
+
             important_formulas.append({
                 "name": f_name,
                 "formula": f_data["formula"],
                 "purpose": f_data["purpose"],
                 "frequency": len(f_qs),
                 "questions": f_qs,
+                "status": formula_status,
                 "associated_topics": list(set(f_data["associated_topics"])),
-                "reasoning": f"題幹明確要求運用此模型或公式進行計算（共 {len(f_qs)} 題）"
+                "reasoning": f"題幹明確要求運用此模型或公式進行計算（共 {len(f_qs)} 題）" if formula_status == "確定使用" else f"原題公式排版或條件需核對（共 {len(f_qs)} 題待人工確認）"
             })
         important_formulas.sort(key=lambda x: x["frequency"], reverse=True)
 
@@ -667,6 +716,7 @@ class AIAnalysisService:
             "engine": "本地規則專家引擎 (Local Expert Engine)",
             "engine_type": "local_rules",
             "knowledge_points": knowledge_points,
+            "extended_concepts": extended_concepts,
             "important_formulas": important_formulas,
             "key_terms": key_terms,
             "question_methods": question_methods,
