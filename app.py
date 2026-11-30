@@ -9,12 +9,13 @@ StudyFlow - AI 個人化學習管理平台
 3. 綁定頁面切換邏輯
 """
 import gradio as gr
-from src.config import APP_TITLE, APP_SUBTITLE, NAVIGATION_PAGES, EXAM_UPLOADS_DIR
+from src.config import APP_TITLE, APP_SUBTITLE, NAVIGATION_PAGES, EXAM_UPLOADS_DIR, MATERIAL_UPLOADS_DIR
 from src.ui.styles import CUSTOM_CSS
 from src.ui.components.sidebar import create_sidebar
 from src.ui.pages.home import render_home_page
 from src.ui.pages.placeholder import render_placeholder_page
 from src.ui.pages.exams import render_exams_page
+from src.ui.pages.materials import render_materials_page
 
 def build_app():
     """構建 Gradio 應用介面"""
@@ -33,9 +34,12 @@ def build_app():
                 # 2. 建立教師考題分析（實際功能）
                 pages_dict["教師考題分析"] = render_exams_page()
 
-                # 3. 建立其餘各功能頁面骨架
+                # 3. 建立教材管理（Phase 2 實際功能）
+                pages_dict["教材管理"] = render_materials_page()
+
+                # 4. 建立其餘各功能頁面骨架
                 for page_name in NAVIGATION_PAGES:
-                    if page_name not in ("首頁", "教師考題分析"):
+                    if page_name not in ("首頁", "教師考題分析", "教材管理"):
                         pages_dict[page_name] = render_placeholder_page(page_name)
 
                 # 3. 定義頁面切換事件處理
@@ -75,5 +79,5 @@ if __name__ == "__main__":
         show_error=True,
         theme=theme,
         css=CUSTOM_CSS,
-        allowed_paths=[EXAM_UPLOADS_DIR]
+        allowed_paths=[EXAM_UPLOADS_DIR, MATERIAL_UPLOADS_DIR]
     )
