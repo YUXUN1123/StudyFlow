@@ -164,17 +164,17 @@ class AIAnalysisService:
                 method = "觀念理解"
 
             elif q_num == "6":
-                primary_topic = "變數類型與測量尺度 (Variables & Measurement Scales)"
-                secondary_topics = ["連續變數與數值變數 (Continuous Numerical Variables)"]
+                primary_topic = "連續型數量變數辨識 (Continuous Numerical Variables)"
+                secondary_topics = ["變數類型分類 (Variable Classification)"]
                 key_evidence = "continuous quantitative (numerical) variable? ... The amount of milk in a 2-liter carton."
-                reasoning = "辨識牛奶容量屬於可取任意實數數值的連續型數量變數"
+                reasoning = "考查數值變數中連續型與離散型的本質差異，辨識牛奶容量為在一定區間內可取任意連續數值之數量變數"
                 method = "觀念理解"
 
             elif q_num == "7":
-                primary_topic = "變數類型與測量尺度 (Variables & Measurement Scales)"
-                secondary_topics = ["類別變數與次序變數 (Categorical & Ordinal Variables)"]
-                key_evidence = "student class designation (freshman, sophomore, junior, senior) is an example of"
-                reasoning = "測驗學生年級區分屬於類別/次序變數之定義"
+                primary_topic = "類別變數與年級次序辨識 (Categorical & Ordinal Variables)"
+                secondary_topics = ["變數類型分類 (Variable Classification)"]
+                key_evidence = "student class designation (freshman, sophomore, junior, senior) is an example of a categorical variable"
+                reasoning = "測驗學生年級區分（大一至大四）屬於非數值類別屬性（具次序性質之類別變數）之定義能力"
                 method = "觀念理解"
 
             elif q_num == "8":
@@ -185,10 +185,10 @@ class AIAnalysisService:
                 method = "觀念理解"
 
             elif q_num == "9":
-                primary_topic = "敘述統計圖表 (Descriptive Charts & Histograms)"
-                secondary_topics = ["直方圖組距與分組 (Histogram Class Width)"]
+                primary_topic = "直方圖組距與柱體寬度定義 (Histogram Class Boundaries & Width)"
+                secondary_topics = ["直方圖繪製原理 (Histogram Construction)"]
                 key_evidence = "The width of each bar in a histogram corresponds to the differences between the boundaries of the class"
-                reasoning = "測驗直方圖柱體寬度代表組距 (Class Width) 之製圖原理"
+                reasoning = "專門測驗直方圖幾何幾何結構：直方圖柱體寬度代表組邊界之差（即組距 Class Width），非次數或組中點"
                 method = "觀念理解"
 
             elif q_num == "10":
@@ -211,10 +211,10 @@ class AIAnalysisService:
                 method = "觀念理解"
 
             elif q_num == "12":
-                primary_topic = "敘述統計圖表 (Descriptive Charts & Histograms)"
-                secondary_topics = ["連續數據圖表呈現 (Numerical Data Visualization)"]
-                key_evidence = "number of part-time hours students worked in a week... best chart for presenting"
-                reasoning = "考查工時等數值連續型數據之最適視覺化呈現圖表 (百分比多邊圖)"
+                primary_topic = "數值型連續資料之最適統計圖表 (Numerical Data Visualization Choice)"
+                secondary_topics = ["百分比多邊圖 (Percentage Polygon)", "統計圖表選用原則 (Chart Selection)"]
+                key_evidence = "number of part-time hours students worked in a week... best chart for presenting the information? A percentage polygon."
+                reasoning = "測驗學生根據數據型態（每週工時為連續數值變數）選用合適視覺化呈現工具，評量百分比多邊圖優於餅圖或柏拉圖之選用決策"
                 method = "觀念理解"
 
             elif q_num == "13":
@@ -225,8 +225,8 @@ class AIAnalysisService:
                 method = "觀念理解"
 
             elif q_num == "14":
-                primary_topic = "條件機率與一般乘法法則 (Conditional Probability & General Multiplication)"
-                secondary_topics = ["事件交集機率 (Joint Probability)"]
+                primary_topic = "機率一般乘法法則 (General Multiplication Rule)"
+                secondary_topics = ["交集機率定義 (Joint Probability)", "條件機率轉換 (Conditional Probability)"]
                 formulas_used.append({
                     "name": "機率一般乘法法則 (General Multiplication Rule)",
                     "formula": "P(A ∩ B) = P(A | B) * P(B)",
@@ -237,53 +237,62 @@ class AIAnalysisService:
                 method = "觀念理解"
 
             elif q_num == "15":
-                primary_topic = "機率加法法則與互斥交集 (Probability Addition Rule & Mutually Non-Exclusive)"
-                secondary_topics = ["差集機率計算 (Difference Probability)"]
+                primary_topic = "聯集、交集與差集機率運算 (Union, Intersection & Difference Probabilities)"
+                secondary_topics = ["加法法則 (Addition Rule)", "事件差集機率 (Difference Probability)"]
                 formulas_used.append({
                     "name": "兩事件聯集加法公式 (Addition Rule)",
                     "formula": "P(A ∪ B) = P(A) + P(B) - P(A ∩ B)",
-                    "purpose": "透過聯集 0.89、個別事件 0.25 與 0.74 求得交集 P(A∩B)，進而求 P(A ∩ B^c)"
+                    "purpose": "透過聯集 P(A∪B)=0.89、個別事件 0.25 與 0.74 求得交集 P(A∩B)=0.10",
+                    "status": "確定使用"
                 })
-                key_evidence = "house sales... 0.25, interest rates... 0.74, house sales or interest rates... 0.89"
-                reasoning = "利用聯集與單獨機率求交集，再求「A 發生但 B 不發生」之差集機率"
+                formulas_used.append({
+                    "name": "事件差集機率公式 (Difference Probability)",
+                    "formula": "P(A ∩ B^c) = P(A) - P(A ∩ B)",
+                    "purpose": "利用已求得交集機率 0.10，計算『房價漲但利率不漲』之差集機率 0.25 - 0.10 = 0.15",
+                    "status": "確定使用"
+                })
+                key_evidence = "house sales 0.25, interest rates 0.74, house sales or interest rates 0.89... probability that house sales will increase but interest rates will not"
+                reasoning = "核心測驗機率基本集合運算架構：第一步由加法公式聯集逆求交集 P(A∩B)，第二步運用差集機率 P(A∩B^c) = P(A) - P(A∩B) 求解特定單邊事件機率"
                 method = "公式計算"
 
             elif q_num == "16":
-                primary_topic = "條件機率與交叉列聯 (Conditional Probability & Contingency Analysis)"
-                secondary_topics = ["聯合機率計算 (Joint Probability)"]
+                primary_topic = "條件機率逆推補事件交集 (Joint Probability via Conditional & Complement)"
+                secondary_topics = ["條件機率乘法法則 (Conditional Multiplication)", "補事件機率 (Complement Rule)"]
                 formulas_used.append({
-                    "name": "條件機率逆推交集公式",
-                    "formula": "P(A ∩ B) = P(A | B) * P(B)",
-                    "purpose": "由收入大於五萬前提下擁有兩台車之條件機率 80%，求解收入高且無兩台車之交集機率"
+                    "name": "條件補事件乘法公式",
+                    "formula": "P(A^c ∩ B) = P(A^c | B) * P(B) = (1 - P(A | B)) * P(B)",
+                    "purpose": "已知高收入且有車條件機率 P(2Cars|Income>50k)=0.8，得條件補機率 P(No 2Cars|Income>50k)=0.2，相乘得交集 0.2 * 0.6 = 0.12",
+                    "status": "確定使用"
                 })
-                key_evidence = "probability that the residents own 2 cars if annual household income is over $50,000 is 80%... do not own 2 cars and have an income over $50,000"
-                reasoning = "給定條件機率 P(Car|Income) 與邊際機率 P(Income)，求解補集交集機率"
+                key_evidence = "probability that the residents own 2 cars if annual household income is over $50,000 is 80%... 60% had incomes over $50,000... do not own 2 cars and have an income over $50,000"
+                reasoning = "主要測驗學生在已知條件機率 P(A|B) 與母體比例 P(B) 下，結合補事件概念求條件下的交集機率 P(A^c ∩ B) 之能力"
                 method = "情境應用"
 
             elif q_num == "17":
-                primary_topic = "條件機率與機率樹 (Conditional Probability & Tree Diagrams)"
-                secondary_topics = ["補集定理 (Complement Rule)"]
+                primary_topic = "條件限制下的補事件機率 (Complement Probability under Given Condition)"
+                secondary_topics = ["補事件定義 (Complementary Events)"]
                 formulas_used.append({
-                    "name": "條件機率補集公式",
+                    "name": "條件補事件公式",
                     "formula": "P(Not Defective | New) = 1 - P(Defective | New)",
-                    "purpose": "已知新機器瑕疵率為 8%，求新機產品為非瑕疵品之機率"
+                    "purpose": "已知在已限定來自新機器條件下瑕疵率為 8%，直接由補集求解新機器非瑕疵品機率 1 - 0.08 = 0.92（毋須使用機率樹或全機率公式）",
+                    "status": "確定使用"
                 })
                 key_evidence = "new machine produces only 8% defective... Given that a widget was produced by the new machine, what is the probability it is not defective?"
-                reasoning = "直接詢問已知新機器條件下不為瑕疵品之條件補集機率 (1 - 0.08 = 0.92)"
+                reasoning = "題目題幹雖然列出兩台機器的產量比率與各別瑕疵率，但問題直接限定在『已確定是新機器 (Given New)』的單一條件下，本題核心考點純粹為條件下的補事件機率 1 - P(Def|New)，無涉機率樹之全機率反推"
                 method = "觀念理解"
 
             elif q_num == "18":
-                primary_topic = "變數類型與測量尺度 (Variables & Measurement Scales)"
+                primary_topic = "測量尺度層級辨析 (Levels of Measurement - Ratio Scale)"
                 secondary_topics = ["等比尺度特性 (Ratio Scale)"]
                 key_evidence = "What level of measurement is a person's age? Ratio."
-                reasoning = "測驗年齡具有實質絕對零點且可比較比值，屬於等比尺度 (Ratio)"
+                reasoning = "測驗四種量測尺度（名義、次序、區間、等比）的分類定義，辨識年齡具有實質絕對零點且比值具備物理意義，屬於最高層級之等比尺度 (Ratio)"
                 method = "觀念理解"
 
             elif q_num == "19":
-                primary_topic = "敘述統計圖表 (Descriptive Charts & Histograms)"
-                secondary_topics = ["列聯表與類別資料 (Contingency Tables & Categorical Data)"]
+                primary_topic = "雙類別變數交叉列聯表 (Contingency Tables for Two Categorical Variables)"
+                secondary_topics = ["列聯表 (Contingency Table)", "類別資料交叉分析 (Cross-Tabulation)"]
                 key_evidence = "simultaneous responses to two categorical questions, you should set up a contingency table"
-                reasoning = "考查呈現兩組類別變數交叉分布之最適統計工具為列聯表 (Contingency Table)"
+                reasoning = "考查雙變數類別資料的組織與呈現技術，辨識處理兩組類別變數同時回應資料時之標準工具為交叉列聯表 (Contingency Table)"
                 method = "觀念理解"
 
             elif q_num == "20":
@@ -322,17 +331,17 @@ class AIAnalysisService:
                 method = "跨觀念整合"
 
             elif q_num == "2":
-                primary_topic = "分段隨機變數期望值 (Expected Value of Piecewise Variables)"
-                secondary_topics = ["期望值積分/加總定義 (Expected Value Definition)"]
+                primary_topic = "隨機變數期望值 (Expected Value of Random Variables - 待人工確認型態)"
+                secondary_topics = ["機率加總與期望值定義 (Expected Value Definition)"]
                 confidence = "待人工確認"
                 formulas_used.append({
-                    "name": "隨機變數期望值公式 (待人工確認)",
-                    "formula": "E(X) = ∫ x * f(x) dx + Σ x * P(X=x)",
-                    "purpose": "針對分段區間 (1 < x < 3) 及單點 (X = 3) 計算複合期望值 E(X)，但題幹 PDF 擷取之常數與機率總和需核對",
+                    "name": "隨機變數期望值公式 (待人工確認型態)",
+                    "formula": "離散加總 E(X) = Σ [x * P(X=x)] 或 連續積分 E(X) = ∫ [x * f(x) dx]",
+                    "purpose": "原題 OCR 顯示：f(x)=0.4 (x=1); f(x)=0.3 (1<x<3); f(x)=0.3 (x=3)。因 1<x<3 在離散整數變數情境下可能代表單點 x=2，系統絕不自行認定為連續型機率密度函數，公式型態待人工核實試卷",
                     "status": "待人工確認"
                 })
-                key_evidence = "f(x)={ 0.3 1 < 𝑥< 3} find E(X)=? 0.3 𝑋= 3"
-                reasoning = "題目測驗分段機率分佈之期望值 E(X) 求解。由於 PDF 原始分段算式中各段機率加總或連續常數可能未完整擷取，標記待人工確認"
+                key_evidence = "2. (6%)f(x)={ 0.3 1 < 𝑥< 3; 0.3 𝑋= 3} find E(X)=? (排版含 0.4 𝑋= 1)"
+                reasoning = "測驗隨機變數期望值 E(X) 之求解計算。特別注意：原題文字存在 f(x)=0.4 (x=1)、f(x)=0.3 (1<x<3)、f(x)=0.3 (x=3)，若 X 為離散整數隨機變數則 1<x<3 實指 x=2（機率總和剛好 0.4+0.3+0.3=1.0）。因無法由原始文字直接斷定為連續型還是離散型分布，嚴格維持待人工確認，不擅自推定為連續型密度函數"
                 method = "公式計算"
 
             elif q_num == "3":
