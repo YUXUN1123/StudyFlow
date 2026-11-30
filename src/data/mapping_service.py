@@ -213,12 +213,21 @@ class MappingService:
             if sec_clean and sec_clean.lower() not in STOP_WORDS and sec_clean != primary_topic:
                 secondary_topics.append(sec_clean)
 
-        # 公式過濾與清理
+        # 公式過濾與清理 (支援 str 與 dict 格式，dict 包含 name, formula, purpose)
         formulas = []
         for f in formulas_raw:
-            f_clean = f.strip()
-            if f_clean and len(f_clean) >= 2:
-                formulas.append(f_clean)
+            if isinstance(f, str):
+                f_clean = f.strip()
+                if f_clean and len(f_clean) >= 2:
+                    formulas.append(f_clean)
+            elif isinstance(f, dict):
+                # 提取公式名稱或算式本身
+                f_name = (f.get("name") or "").strip()
+                f_expr = (f.get("formula") or "").strip()
+                if f_name and len(f_name) >= 2:
+                    formulas.append(f_name)
+                if f_expr and len(f_expr) >= 2:
+                    formulas.append(f_expr)
 
         # 關鍵證據分割與停用詞過濾
         key_evidence = []
