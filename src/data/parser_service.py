@@ -238,7 +238,7 @@ class DocumentParserService:
     @classmethod
     def parse_exam_file(cls, file_path: str) -> Dict[str, Any]:
         """
-        根據副檔名自動分派至合適的解析引擎。
+        根據副檔名自動分派至合適的解析引擎（考卷解析專用，回傳整篇字串）。
         """
         ext = os.path.splitext(file_path)[1].lower()
         if ext == ".pdf":
@@ -254,6 +254,187 @@ class DocumentParserService:
                 "success": False,
                 "error": f"不支援的檔案副檔名：{ext}，僅支援 .pdf 與 .docx 格式。",
                 "text": "",
+                "file_type": ext,
+                "char_count": 0
+            }
+
+    # ==================== 教材結構化解析引擎 (Material Structured Parser) ====================
+
+    @classmethod
+    def extract_structured_pdf(cls, file_path: str) -> Dict[str, Any]:
+        """
+        針對教材之結構化 PDF 解析：
+        - 逐頁獨立擷取文字
+        - 嚴格保留每頁原始頁碼 (page: 1, 2, ...)
+        - 獨立保存每頁字串與字數統計
+        - 產出 pages 結構化清單供日後章節對齊與精準檢索
+        """
+        import pymupdf
+
+        if not os.path.exists(file_path):
+            return {
+                "success": False,
+                "error": "檔案不存在，請確認該檔案是否已被移動或刪除。",
+                "pages": [],
+                "page_count": 0,
+                "char_count": 0
+            }
+
+        try:
+            doc = pymupdf.open(file_path)
+            page_count = len(doc)
+
+            if page_count == 0:
+                doc.close()
+                return {
+                    "success": False,
+                    "error": "PDF 檔案為空白文件，無任何頁面內容。",
+                    "pages": [],
+                    "page_count": 0,
+                    "char_count": 0
+                }
+
+            structured_pages: List[Dict[str, Any]] = []
+            total_chars = 0
+
+            for page_num in range(page_count):
+                page = doc[page_num]
+                # 複用高精度版面區域解析，依自然閱讀順序排版
+                page_text = cls._parse_page_layout(page, page_num + 1, page_count).strip()
+                page_len = len(page_text)
+                total_chars += page_len
+
+                structured_pages.append({
+                    "page": page_num + 1,
+                    "text": page_text,
+                    "char_count": page_len
+                })
+
+            doc.close()
+
+            return {
+                "success": True,
+                "error": None,
+                "pages": structured_pages,
+                "page_count": page_count,
+                "char_count": total_chars
+            }
+
+        except Exception as e:
+            return {
+                "success": False,
+                "error": f"結構化解析 PDF 教材時發生錯誤：{str(e)}",
+                "pages": [],
+                "page_count": 0,
+                "char_count": 0
+            }
+
+    @classmethod
+    def extract_structured_docx(cls, file_path: str) -> Dict[str, Any]:
+        """
+        針對教材之結構化 DOCX 解析：
+        - 循序擷取段落與表格
+        - 保留段落序號 (paragraph_index)
+        - 辨識段落樣式/標題層級 (Heading 1, Heading 2 等)
+        - 表格逐行解析並記錄 table_index
+        - 不自行推測 DOCX 頁碼
+        """
+        import docx
+
+        if not os.path.exists(file_path):
+            return {
+                "success": False,
+                "error": "檔案不存在，請確認該檔案是否已被移動或刪除。",
+                "sections": [],
+                "paragraph_count": 0,
+                "table_count": 0,
+                "char_count": 0
+            }
+
+        try:
+            doc = docx.Document(file_path)
+            sections: List[Dict[str, Any]] = []
+            total_chars = 0
+            p_idx = 0
+
+            # 循序擷取段落
+            for p in doc.paragraphs:
+                text = p.text.strip()
+                if text:
+                    p_idx += 1
+                    p_len = len(text)
+                    total_chars += p_len
+                    style_name = p.style.name if p.style else "Normal"
+                    is_heading = style_name.startswith("Heading") or style_name.startswith("標題")
+
+                    sections.append({
+                        "type": "heading" if is_heading else "paragraph",
+                        "index": p_idx,
+                        "style": style_name,
+                        "text": text,
+                        "char_count": p_len
+                    })
+
+            # 擷取表格
+            t_idx = 0
+            for table in doc.tables:
+                t_idx += 1
+                table_rows = []
+                for row in table.rows:
+                    row_cells = [cell.text.strip() for cell in row.cells if cell.text.strip()]
+                    if row_cells:
+                        table_rows.append(row_cells)
+
+                if table_rows:
+                    t_text = "\n".join([" | ".join(r) for r in table_rows])
+                    t_len = len(t_text)
+                    total_chars += t_len
+                    sections.append({
+                        "type": "table",
+                        "index": t_idx,
+                        "rows": table_rows,
+                        "text": t_text,
+                        "char_count": t_len
+                    })
+
+            return {
+                "success": True,
+                "error": None,
+                "sections": sections,
+                "paragraph_count": p_idx,
+                "table_count": t_idx,
+                "char_count": total_chars
+            }
+
+        except Exception as e:
+            return {
+                "success": False,
+                "error": f"結構化解析 DOCX 教材時發生錯誤：{str(e)}",
+                "sections": [],
+                "paragraph_count": 0,
+                "table_count": 0,
+                "char_count": 0
+            }
+
+    @classmethod
+    def parse_material_file(cls, file_path: str) -> Dict[str, Any]:
+        """
+        教材結構化解析分派入口：
+        根據檔案副檔名呼叫對應之結構化提取函式。
+        """
+        ext = os.path.splitext(file_path)[1].lower()
+        if ext == ".pdf":
+            res = cls.extract_structured_pdf(file_path)
+            res["file_type"] = "PDF"
+            return res
+        elif ext == ".docx":
+            res = cls.extract_structured_docx(file_path)
+            res["file_type"] = "DOCX"
+            return res
+        else:
+            return {
+                "success": False,
+                "error": f"不支援的教材檔案格式：{ext}，僅支援 .pdf 與 .docx 格式。",
                 "file_type": ext,
                 "char_count": 0
             }
