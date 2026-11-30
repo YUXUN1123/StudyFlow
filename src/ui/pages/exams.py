@@ -432,7 +432,7 @@ def _render_ai_analysis_html(ai_data: Dict[str, Any], filter_desc: str) -> str:
     </div>
     """
 
-    # 2. 常考知識點卡片清單
+    # 2. 考卷核心知識點卡片清單（區分主要知識點與題目關聯）
     kp_cards = []
     for kp in knowledge_points:
         name = kp.get("name", "")
@@ -450,20 +450,20 @@ def _render_ai_analysis_html(ai_data: Dict[str, Any], filter_desc: str) -> str:
         <div style="padding: 12px 14px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 10px; box-shadow: 0 1px 2px rgba(0,0,0,0.03);">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                 <span style="font-size: 14px; font-weight: 700; color: #1E293B;">📌 {name}</span>
-                <span class="sf-badge badge-primary" style="font-size: 11px;">出現 {freq} 題</span>
+                <span class="sf-badge badge-primary" style="font-size: 11px;">作為主要考點 {freq} 題</span>
             </div>
             <div style="font-size: 12px; color: #64748B; margin-bottom: 6px;">{desc}</div>
             <div style="font-size: 12px; color: #334155; margin-bottom: 8px;">
                 <b>💡 判定依據：</b> <span style="color: #475569;">{reasoning}</span>
             </div>
             <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px;">
-                <span style="font-size: 11px; font-weight: 600; color: #64748B;">涵蓋題目：</span>
+                <span style="font-size: 11px; font-weight: 600; color: #64748B;">主要關聯題目：</span>
                 {q_badges}
             </div>
         </div>
         """)
 
-    # 3. 重要公式清單
+    # 3. 涉及之重要公式清單
     fml_cards = []
     for f in important_formulas:
         name = f.get("name", "")
@@ -472,10 +472,15 @@ def _render_ai_analysis_html(ai_data: Dict[str, Any], filter_desc: str) -> str:
         freq = f.get("frequency", 0)
         qs = f.get("questions", [])
 
-        q_badges = "".join([
-            f'<span style="padding: 2px 8px; background: #FEF3C7; border: 1px solid #FDE68A; border-radius: 4px; font-size: 11px; color: #92400E; margin-right: 4px; margin-bottom: 4px; display: inline-block;">{q.get("display_number")} (p.{q.get("page")})</span>'
-            for q in qs
-        ])
+        # 顯示題目編號與其在該題之具體用途
+        q_badges_list = []
+        for q in qs:
+            app_note = q.get("application", "")
+            title_text = f"{q.get('display_number')}: {app_note}" if app_note else q.get("display_number", "")
+            q_badges_list.append(
+                f'<span style="padding: 2px 8px; background: #FEF3C7; border: 1px solid #FDE68A; border-radius: 4px; font-size: 11px; color: #92400E; margin-right: 4px; margin-bottom: 4px; display: inline-block;" title="{title_text}">{q.get("display_number")} (p.{q.get("page")})</span>'
+            )
+        q_badges = "".join(q_badges_list)
 
         fml_cards.append(f"""
         <div style="padding: 12px 14px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 10px;">
@@ -488,7 +493,7 @@ def _render_ai_analysis_html(ai_data: Dict[str, Any], filter_desc: str) -> str:
             </div>
             <div style="font-size: 12px; color: #475569; margin-bottom: 6px;"><b>用途說明：</b> {purpose}</div>
             <div style="display: flex; flex-wrap: wrap; align-items: center; gap: 4px;">
-                <span style="font-size: 11px; font-weight: 600; color: #64748B;">關聯題目：</span>
+                <span style="font-size: 11px; font-weight: 600; color: #64748B;">精確關聯題目：</span>
                 {q_badges}
             </div>
         </div>
@@ -569,18 +574,18 @@ def _render_ai_analysis_html(ai_data: Dict[str, Any], filter_desc: str) -> str:
 
         <!-- 區塊 1：出題方式分佈 -->
         <div style="padding: 14px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; margin-bottom: 16px;">
-            <div style="font-size: 14px; font-weight: 700; color: #1E293B; margin-bottom: 10px;">🎯 出題導向與思維題型佔比</div>
+            <div style="font-size: 14px; font-weight: 700; color: #1E293B; margin-bottom: 10px;">🎯 本份考卷出題特徵與思維導向佔比</div>
             {"".join(method_bars)}
         </div>
 
-        <!-- 區塊 2：常考知識點與重要公式 -->
+        <!-- 區塊 2：本份考卷主要知識點與涉及之重要公式 -->
         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 16px;">
             <div>
-                <div style="font-size: 14px; font-weight: 700; color: #1E293B; margin-bottom: 10px;">📚 常考核心知識點清單 (具題目溯源)</div>
+                <div style="font-size: 14px; font-weight: 700; color: #1E293B; margin-bottom: 10px;">📚 本份考卷主要知識點 (具題目溯源與依據)</div>
                 {"".join(kp_cards)}
             </div>
             <div>
-                <div style="font-size: 14px; font-weight: 700; color: #92400E; margin-bottom: 10px;">📐 重要解題公式與模型規範</div>
+                <div style="font-size: 14px; font-weight: 700; color: #92400E; margin-bottom: 10px;">📐 本份考卷涉及的重要公式與模型規範</div>
                 {"".join(fml_cards)}
             </div>
         </div>
