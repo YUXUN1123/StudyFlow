@@ -24,6 +24,9 @@ MATERIAL_METADATA_FILE = os.path.join(BASE_DIR, "data", "uploads", "materials_me
 # 教材結構化解析內容儲存檔 (分離管理，避免中繼資料檔案膨脹)
 MATERIAL_CONTENT_FILE = os.path.join(BASE_DIR, "data", "uploads", "materials_content.json")
 
+# 考題與教材對應結果儲存檔
+EXAM_MATERIAL_MAPPING_FILE = os.path.join(BASE_DIR, "data", "uploads", "exam_material_mappings.json")
+
 # 導覽項目定義 (標籤, 圖示/簡稱)
 NAVIGATION_PAGES = [
     "首頁",
