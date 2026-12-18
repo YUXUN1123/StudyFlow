@@ -611,11 +611,13 @@ footer {
         top: 0 !important;
         bottom: 0 !important;
         width: 260px !important;
+        box-sizing: border-box !important;
         height: 100vh !important;
         max-height: 100vh !important;
         display: flex !important;
         flex-direction: column !important;
         justify-content: space-between !important;
+        overflow-x: hidden !important;
         overflow-y: auto !important;
         z-index: 40 !important;
     }
@@ -864,6 +866,9 @@ button.sf-nav-btn:hover {
     align-items: center !important;
     gap: 6px !important;
     width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    box-sizing: border-box !important;
     margin-top: auto !important;
     padding-top: 10px !important;
     border-top: 1px solid #1E293B !important;
@@ -871,8 +876,20 @@ button.sf-nav-btn:hover {
 }
 .sf-sidebar-bottom-row > * {
     min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
     margin: 0 !important;
     padding: 0 !important;
+}
+.sf-sidebar-bottom-row .block,
+.sf-sidebar-bottom-row .form,
+.sf-sidebar-bottom-row .wrap,
+.sf-sidebar-bottom-row .html-container,
+.sf-sidebar-bottom-row .gradio-html,
+.sf-sidebar-bottom-row .gradio-button {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    box-sizing: border-box !important;
 }
 .sf-sidebar-bottom-row > *:first-child {
     flex: 0 0 auto !important;
@@ -881,6 +898,7 @@ button.sf-nav-btn:hover {
 .sf-sidebar-bottom-row > *:last-child {
     flex: 1 1 0% !important;
     width: auto !important;
+    min-width: 0 !important;
 }
 .sf-bottom-settings-btn button,
 button.sf-bottom-settings-btn {
