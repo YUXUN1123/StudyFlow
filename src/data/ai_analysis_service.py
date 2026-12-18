@@ -25,8 +25,8 @@ import os
 import re
 import json
 from typing import List, Dict, Any, Optional
-import urllib.request
-import urllib.error
+
+from src.data.llm_client import LLMClient, LLMJsonParseError
 
 AI_ANALYSIS_STORAGE_FILE = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
@@ -733,62 +733,60 @@ class AIAnalysisService:
             "classified_questions": classified_questions
         }
 
-    # ==================== Gemini API 調用與快取整合 ====================
+    # ==================== 共用 LLMClient 調用與快取整合 ====================
+
+    _PROVIDER_LABELS: Dict[str, str] = {
+        "gemini": "Gemini",
+        "openai": "OpenAI",
+        "anthropic": "Anthropic",
+    }
 
     @classmethod
-    def analyze_exam_ai(
-        cls,
-        subject: str,
-        teacher: str,
-        year: str,
-        exam_type: str,
-        questions: List[Dict[str, Any]],
-        exam_count: int,
-        api_key: Optional[str] = None
-    ) -> Dict[str, Any]:
-        """
-        對指定題目群組執行 AI 考點、重要公式、專有名詞與出題方式分析：
-        1. 優先嘗試調用 Gemini API (若有提供 API Key 或環境變數)
-        2. 若無 API Key 或遭遇 503 / 網路錯誤，平滑降級至本地規則專家引擎，並在結果中標註狀態
-        3. 確保題目明細 100% 關聯回傳，不捏造無依據的結論
-        """
-        if not questions:
-            return {
-                "success": False,
-                "message": "題目清單為空，無法執行 AI 考點分析！",
-                "data": {}
-            }
+    def _collect_active_secrets(cls, manual_key: str = "") -> List[str]:
+        """蒐集目前請求涉及的敏感金鑰（僅供錯誤訊息遮罩，絕不輸出或持久化）"""
+        secrets: List[str] = []
+        if manual_key:
+            secrets.append(manual_key)
+        for p in ("gemini", "openai", "anthropic"):
+            k = LLMClient.get_api_key(p)
+            if k and k not in secrets:
+                secrets.append(k)
+        return secrets
 
-        # 檢查快取鍵值
-        cache_key = f"{subject}_{teacher}_{year}_{exam_type}_{len(questions)}_v2"
-        cache = cls._load_cache()
-        if cache_key in cache:
-            cached_data = cache[cache_key]
-            return {
-                "success": True,
-                "message": "已自快取成功載入考點分析成果！",
-                "cached": True,
-                "data": cached_data
-            }
+    @classmethod
+    def _sanitize_error_message(cls, raw_message: Any, secrets: Optional[List[str]] = None) -> str:
+        """移除錯誤訊息中的 API Key、憑證、完整敏感 URL 等秘密資訊"""
+        text = str(raw_message or "").strip()
+        if not text:
+            return "未知錯誤"
+        for secret in (secrets or []):
+            if secret:
+                text = text.replace(secret, "[REDACTED]")
+        text = re.sub(r"https?://\S+", "[REDACTED_URL]", text, flags=re.IGNORECASE)
+        text = re.sub(
+            r"(?i)(api[_-]?key|x-api-key|key|token|authorization)\s*[:=]\s*['\"]?[^\s,'\";&]+",
+            r"\1=[REDACTED]",
+            text,
+        )
+        text = re.sub(r"(?i)bearer\s+\S+", "Bearer [REDACTED]", text)
+        text = re.sub(r"\b(?:sk-[A-Za-z0-9_-]{6,}|AIza[0-9A-Za-z_-]{10,})\b", "[REDACTED]", text)
+        return text
 
-        resolved_key = (api_key or "").strip() or os.environ.get("GEMINI_API_KEY", "").strip() or os.environ.get("GOOGLE_API_KEY", "").strip()
-        api_error_message = ""
-        analysis_data = None
+    @classmethod
+    def _build_analysis_prompt(cls, subject: str, questions: List[Dict[str, Any]]) -> str:
+        """保留原有教師考題分析核心 Prompt 內容與題目資訊結構"""
+        prompt_questions = []
+        for q in questions[:35]:
+            prompt_questions.append({
+                "num": q.get("display_number"),
+                "type": q.get("question_type"),
+                "page": q.get("page"),
+                "stem": q.get("stem", "")[:200],
+                "options": q.get("options", []),
+                "sub_questions": [sq.get("text", "") for sq in q.get("sub_questions", [])],
+            })
 
-        if resolved_key:
-            try:
-                prompt_questions = []
-                for q in questions[:35]:
-                    prompt_questions.append({
-                        "num": q.get("display_number"),
-                        "type": q.get("question_type"),
-                        "page": q.get("page"),
-                        "stem": q.get("stem", "")[:200],
-                        "options": q.get("options", []),
-                        "sub_questions": [sq.get("text", "") for sq in q.get("sub_questions", [])]
-                    })
-
-                prompt_text = f"""你是一位專業的大學課程教學與考題分析專家。請分析以下「{subject}」考卷的題目：
+        return f"""你是一位專業的大學課程教學與考題分析專家。請分析以下「{subject}」考卷的題目：
 {json.dumps(prompt_questions, ensure_ascii=False, indent=1)}
 
 請以 JSON 格式回應，包含以下內容：
@@ -799,88 +797,218 @@ class AIAnalysisService:
 
 注意：只回傳純 JSON，不要包含 markdown 標籤。題號必須來自題目真實清單。"""
 
-                endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key={resolved_key}"
-                req_data = {
-                    "contents": [{
-                        "parts": [{"text": prompt_text}]
-                    }],
-                    "generationConfig": {
-                        "temperature": 0.2,
-                        "response_mime_type": "application/json"
-                    }
-                }
-                req_json = json.dumps(req_data).encode("utf-8")
-                req = urllib.request.Request(
-                    endpoint,
-                    data=req_json,
-                    headers={"Content-Type": "application/json"},
-                    method="POST"
+    @classmethod
+    def _validate_and_enrich_ai_payload(
+        cls,
+        parsed: Any,
+        questions: List[Dict[str, Any]],
+        exam_count: int,
+        provider: str,
+        model: str,
+        ai_source: str,
+    ) -> Dict[str, Any]:
+        """驗證 AI 回傳之結構化 JSON 並嚴格依真實題號掛接原題明細（絕不錯配題目）"""
+        if not isinstance(parsed, dict):
+            raise LLMJsonParseError("AI 回應必須為 JSON 物件")
+
+        expected_sections = ("knowledge_points", "important_formulas", "key_terms", "question_methods")
+        if not any(k in parsed for k in expected_sections):
+            raise LLMJsonParseError("AI 回應缺少預期的考點分析欄位")
+
+        for sec in expected_sections:
+            if sec in parsed and not isinstance(parsed[sec], list):
+                raise LLMJsonParseError(f"AI 回應欄位 {sec} 格式異常，預期為清單")
+
+        # 題目反查掛接（嚴格以真實 display_number 對應，避免錯配至其他題目）
+        q_lookup: Dict[Any, Dict[str, Any]] = {}
+        q_lookup_str: Dict[str, Dict[str, Any]] = {}
+        for q in questions:
+            disp = q.get("display_number")
+            if disp is not None:
+                q_lookup[disp] = q
+                q_lookup_str[str(disp).strip()] = q
+
+        total_q = len(questions)
+
+        def attach_details(
+            items: List[Any],
+            num_field: str = "matching_question_numbers",
+            *,
+            is_method: bool = False,
+        ) -> List[Dict[str, Any]]:
+            enriched: List[Dict[str, Any]] = []
+            for it in items:
+                if not isinstance(it, dict):
+                    raise LLMJsonParseError("AI 回應分析項目格式異常，預期為物件")
+                item_copy = dict(it)
+                matched_nums = item_copy.get(num_field, [])
+                if matched_nums is None:
+                    matched_nums = []
+                if not isinstance(matched_nums, list):
+                    raise LLMJsonParseError(f"AI 回應欄位 {num_field} 格式異常，預期為題號清單")
+
+                matched_qs: List[Dict[str, Any]] = []
+                seen_keys = set()
+                for n in matched_nums:
+                    q_obj = q_lookup.get(n)
+                    if q_obj is None and isinstance(n, str):
+                        q_obj = q_lookup_str.get(n.strip())
+                    if q_obj is None:
+                        continue
+                    canonical_num = q_obj.get("display_number")
+                    if canonical_num in seen_keys:
+                        continue
+                    seen_keys.add(canonical_num)
+                    stem_text = q_obj.get("stem", "")
+                    matched_qs.append({
+                        "display_number": canonical_num,
+                        "question_type": q_obj.get("question_type"),
+                        "page": q_obj.get("page", 1),
+                        "exam_filename": q_obj.get("exam_filename", ""),
+                        "stem_preview": (stem_text[:60] + "...") if len(stem_text) > 60 else stem_text,
+                    })
+
+                item_copy["questions"] = matched_qs
+                item_copy["frequency"] = len(matched_qs)
+                if is_method:
+                    item_copy.setdefault("count", len(matched_qs))
+                    item_copy.setdefault(
+                        "percentage",
+                        round((len(matched_qs) / total_q) * 100, 1) if total_q > 0 else 0.0,
+                    )
+                enriched.append(item_copy)
+            return enriched
+
+        provider_label = cls._PROVIDER_LABELS.get(provider, provider)
+        is_single_exam = (exam_count <= 1)
+        return {
+            "engine": f"{provider_label} ({model}) 智慧語意分析",
+            "engine_type": "gemini_ai",  # 保留舊欄位值以維持既有機制與前端判斷相容
+            "provider": provider,
+            "model": model,
+            "ai_source": ai_source,
+            "knowledge_points": attach_details(parsed.get("knowledge_points", [])),
+            "important_formulas": attach_details(parsed.get("important_formulas", [])),
+            "key_terms": attach_details(parsed.get("key_terms", [])),
+            "question_methods": attach_details(parsed.get("question_methods", []), is_method=True),
+            "data_sufficiency_notice": {
+                "is_single_exam": is_single_exam,
+                "notice_badge": "單份試卷出題特徵分析" if is_single_exam else f"多份試卷彙整分析 ({exam_count} 份)",
+                "notice_text": (
+                    "⚠️ 注意：目前僅載入 1 份考卷，以下分析結果呈現該份試卷之出題題型、考點與出題型態，"
+                    "資料不足以直接推論為該授課教師之「長期出題偏好」。歷年出題趨勢需要至少累積多份同科目、同教師之考卷方可比對。"
+                    if is_single_exam else
+                    f"✅ 目前已綜合分析 {exam_count} 份考卷，可提供該教師歷年出題模式之參考依據。"
+                ),
+            },
+        }
+
+    @classmethod
+    def analyze_exam_ai(
+        cls,
+        subject: str,
+        teacher: str,
+        year: str,
+        exam_type: str,
+        questions: List[Dict[str, Any]],
+        exam_count: int = 1,
+        force_refresh: bool = False,
+        api_key: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        對指定題目群組執行 AI 考點、重要公式、專有名詞與出題方式分析：
+        1. 若呼叫端傳入非空 api_key：視為手動提供的 Gemini Key，不受平台供應商與平台模型設定影響。
+        2. 若未傳入 api_key：改由 LLMClient.resolve_runtime_config(ai_source="platform") 統一解析平台設定。
+        3. 若無 API Key、平台設定無效、API 呼叫失敗或 JSON 解析失敗，皆安全降級至本地規則專家引擎。
+        4. 確保題目明細 100% 依真實題號關聯回傳，不捏造無依據的結論。
+        """
+        if not questions:
+            return {
+                "success": False,
+                "message": "題目清單為空，無法執行 AI 考點分析！",
+                "data": {},
+            }
+
+        # 檢查快取鍵值 (v3 版：維持既有快取鍵格式，相容舊快取讀取)
+        cache_key = f"{subject}_{teacher}_{year}_{exam_type}_{len(questions)}_v3"
+        cache = cls._load_cache()
+        if not force_refresh and cache_key in cache:
+            cached_data = cache[cache_key]
+            return {
+                "success": True,
+                "message": "已自快取成功載入考點分析成果！",
+                "cached": True,
+                "data": cached_data,
+            }
+
+        manual_key = (api_key or "").strip()
+        secrets = cls._collect_active_secrets(manual_key=manual_key)
+
+        resolved_ai_source = "personal" if manual_key else "platform"
+        resolved_provider: Optional[str] = None
+        resolved_model: Optional[str] = None
+        has_key = False
+        api_error_message = ""
+        analysis_data: Optional[Dict[str, Any]] = None
+
+        try:
+            if manual_key:
+                runtime_cfg = LLMClient.resolve_runtime_config(
+                    ai_source="personal",
+                    provider="gemini",
+                    model=None,
+                    personal_key=manual_key,
                 )
+            else:
+                runtime_cfg = LLMClient.resolve_runtime_config(ai_source="platform")
+            resolved_provider = runtime_cfg["provider"]
+            resolved_model = runtime_cfg["model"]
+            has_key = bool(runtime_cfg["has_key"])
+        except ValueError as exc:
+            safe_err = cls._sanitize_error_message(str(exc), secrets=secrets)
+            api_error_message = f"平台 AI 設定無效（{safe_err}）。系統已自動啟用本機規則專家引擎。"
 
-                with urllib.request.urlopen(req, timeout=20) as response:
-                    resp_body = response.read().decode("utf-8")
-                    api_resp = json.loads(resp_body)
-                    raw_content = api_resp["candidates"][0]["content"]["parts"][0]["text"]
-                    cleaned_content = raw_content.strip()
-                    if cleaned_content.startswith("```"):
-                        cleaned_content = re.sub(r'^```(?:json)?\n', '', cleaned_content)
-                        cleaned_content = re.sub(r'\n```$', '', cleaned_content)
-                    gemini_parsed = json.loads(cleaned_content)
+        if has_key and resolved_provider and resolved_model and not api_error_message:
+            provider_label = cls._PROVIDER_LABELS.get(resolved_provider, resolved_provider)
+            try:
+                prompt_text = cls._build_analysis_prompt(subject, questions)
+                parsed = LLMClient.generate_json(
+                    prompt=prompt_text,
+                    temperature=0.2,
+                    model=resolved_model,
+                    timeout=30,
+                    provider=resolved_provider,
+                    api_key=manual_key if manual_key else None,
+                    expected_type=dict,
+                )
+                analysis_data = cls._validate_and_enrich_ai_payload(
+                    parsed=parsed,
+                    questions=questions,
+                    exam_count=exam_count,
+                    provider=resolved_provider,
+                    model=resolved_model,
+                    ai_source=resolved_ai_source,
+                )
+            except LLMJsonParseError as exc:
+                safe_err = cls._sanitize_error_message(str(exc), secrets=secrets)
+                api_error_message = f"{provider_label} AI 回應 JSON 解析失敗（{safe_err}）。系統已自動啟用本機規則專家引擎。"
+            except Exception as exc:
+                safe_err = cls._sanitize_error_message(str(exc), secrets=secrets)
+                api_error_message = f"{provider_label} API 連線或呼叫失敗（{safe_err}）。系統已自動啟用本機規則專家引擎。"
 
-                    # 題目反查掛接
-                    q_lookup = {q.get("display_number"): q for q in questions}
-
-                    def attach_details(items, num_field="matching_question_numbers"):
-                        enriched = []
-                        for it in items:
-                            matched_nums = it.get(num_field, [])
-                            matched_qs = []
-                            for n in matched_nums:
-                                if n in q_lookup:
-                                    q_obj = q_lookup[n]
-                                    matched_qs.append({
-                                        "display_number": q_obj.get("display_number"),
-                                        "question_type": q_obj.get("question_type"),
-                                        "page": q_obj.get("page", 1),
-                                        "exam_filename": q_obj.get("exam_filename", ""),
-                                        "stem_preview": (q_obj.get("stem", "")[:60] + "...") if len(q_obj.get("stem", "")) > 60 else q_obj.get("stem", "")
-                                    })
-                            it["questions"] = matched_qs
-                            it["frequency"] = len(matched_qs)
-                            enriched.append(it)
-                        return enriched
-
-                    is_single_exam = (exam_count <= 1)
-                    analysis_data = {
-                        "engine": "Gemini 1.5 Flash 智慧語意分析",
-                        "engine_type": "gemini_ai",
-                        "knowledge_points": attach_details(gemini_parsed.get("knowledge_points", [])),
-                        "important_formulas": attach_details(gemini_parsed.get("important_formulas", [])),
-                        "key_terms": attach_details(gemini_parsed.get("key_terms", [])),
-                        "question_methods": attach_details(gemini_parsed.get("question_methods", [])),
-                        "data_sufficiency_notice": {
-                            "is_single_exam": is_single_exam,
-                            "notice_badge": "單份試卷出題特徵分析" if is_single_exam else f"多份試卷彙整分析 ({exam_count} 份)",
-                            "notice_text": (
-                                "⚠️ 注意：目前僅載入 1 份考卷，以下分析結果呈現該份試卷之出題題型、考點與出題型態，"
-                                "資料不足以直接推論為該授課教師之「長期出題偏好」。歷年出題趨勢需要至少累積多份同科目、同教師之考卷方可比對。"
-                                if is_single_exam else
-                                f"✅ 目前已綜合分析 {exam_count} 份考卷，可提供該教師歷年出題模式之參考依據。"
-                            )
-                        }
-                    }
-            except urllib.error.HTTPError as e:
-                api_error_message = f"Gemini API 請求回傳 HTTP {e.code} ({e.reason})。系統已自動啟用本機規則專家引擎。"
-            except Exception as e:
-                api_error_message = f"Gemini API 連線或解析異常 ({str(e)})。系統已自動啟用本機規則專家引擎。"
-
-        # 若無 API Key 或調用異常，平滑啟用本地專家引擎
+        # 若無 API Key、設定無效、API 失敗或 JSON 格式異常，安全降級至本地規則專家引擎
         if analysis_data is None:
             analysis_data = cls._analyze_locally(questions, exam_count)
+            analysis_data["provider"] = resolved_provider
+            analysis_data["model"] = resolved_model
+            analysis_data["ai_source"] = resolved_ai_source
             if api_error_message:
                 analysis_data["api_notice"] = api_error_message
             else:
-                analysis_data["api_notice"] = "未配置 Gemini API Key，已無縫啟用「本機規則專家引擎 (Local Expert Engine)」提供完整分析與原題溯源。"
+                provider_label = cls._PROVIDER_LABELS.get(resolved_provider or "gemini", resolved_provider or "Gemini")
+                analysis_data["api_notice"] = (
+                    f"未配置平台 {provider_label} API Key，已無縫啟用「本機規則專家引擎 (Local Expert Engine)」提供完整分析與原題溯源。"
+                )
 
         cache[cache_key] = analysis_data
         cls._save_cache(cache)
@@ -889,5 +1017,5 @@ class AIAnalysisService:
             "success": True,
             "message": "考點分析完成！",
             "cached": False,
-            "data": analysis_data
+            "data": analysis_data,
         }

@@ -17,14 +17,21 @@
 7. 清晰的成功與失敗提示訊息
 """
 import os
+import html
 from urllib.parse import quote
 import gradio as gr
-from typing import List, Tuple, Dict, Any
-from src.data.exam_service import ExamService
+from typing import List, Tuple, Dict, Any, Optional
+from src.data.exam_service import ExamService, exam_storage_scope
+from src.data.user_storage_context import UserStorageContext
 from src.data.parser_service import DocumentParserService
 from src.data.question_service import QuestionService
 from src.data.analysis_service import AnalysisService
 from src.data.ai_analysis_service import AIAnalysisService
+from src.data.mapping_service import MappingService
+from src.ui.pages.teacher_style_panel import (
+    TeacherStyleUIController,
+    render_teacher_style_panel,
+)
 
 def _format_exam_table_data() -> Tuple[List[List[str]], List[Tuple[str, str]]]:
     """將現有考題轉為 Dataframe 表格展示格式與 Dropdown 選單項目"""
@@ -635,8 +642,147 @@ def _render_ai_analysis_html(ai_data: Dict[str, Any], filter_desc: str) -> str:
     </div>
     """
 
-def render_exams_page():
-    """渲染教師考題分析中的『考題上傳、管理、檢視與題目切割』頁面"""
+_EMPTY_MAPPING_HTML = """
+<div style="padding: 24px; text-align: center; color: #64748B; background: #F8FAFC; border-radius: 8px; border: 1px dashed #CBD5E1;">
+    請先在上方選擇「科目 - 授課教師」，再點擊「📚 執行教材對應分析」，系統將自動比對同科目已上傳教材的對應頁碼與段落。
+</div>
+"""
+
+
+def _render_material_mapping_html(mapping_data: Dict[str, Any]) -> str:
+    """渲染考題與教材對應分析結果 HTML（重用 MappingService 輸出，不自行計算分數）"""
+    if not mapping_data or not mapping_data.get("questions"):
+        return """
+        <div style="padding: 20px; text-align: center; color: #92400E; background: #FEF3C7; border-radius: 8px; border: 1px solid #FCD34D;">
+            ⚠️ 找不到該考卷的分析題目資料，請先確認已上傳考卷並完成題目解析。
+        </div>
+        """
+
+    total_q = mapping_data.get("total_questions", 0)
+    high_cnt = mapping_data.get("high_relevance_count", 0)
+    partial_cnt = mapping_data.get("partial_relevance_count", 0)
+    unmatched_cnt = mapping_data.get("unmatched_count", 0)
+    subject = mapping_data.get("subject", "")
+    teacher = mapping_data.get("teacher", "")
+
+    summary_html = f"""
+    <div style="display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 16px;">
+        <div style="padding: 12px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; text-align: center;">
+            <div style="font-size: 12px; color: #64748B;">分析總題數</div>
+            <div style="font-size: 20px; font-weight: 700; color: #0F172A;">{total_q} 題</div>
+        </div>
+        <div style="padding: 12px; background: #ECFDF5; border: 1px solid #A7F3D0; border-radius: 8px; text-align: center;">
+            <div style="font-size: 12px; color: #065F46;">高度相關</div>
+            <div style="font-size: 20px; font-weight: 700; color: #059669;">{high_cnt} 題</div>
+        </div>
+        <div style="padding: 12px; background: #EFF6FF; border: 1px solid #BFDBFE; border-radius: 8px; text-align: center;">
+            <div style="font-size: 12px; color: #1E40AF;">部分相關</div>
+            <div style="font-size: 20px; font-weight: 700; color: #2563EB;">{partial_cnt} 題</div>
+        </div>
+        <div style="padding: 12px; background: #F1F5F9; border: 1px solid #CBD5E1; border-radius: 8px; text-align: center;">
+            <div style="font-size: 12px; color: #475569;">未找到對應教材</div>
+            <div style="font-size: 20px; font-weight: 700; color: #64748B;">{unmatched_cnt} 題</div>
+        </div>
+    </div>
+    <div style="font-size: 12px; color: #64748B; margin-bottom: 10px;">
+        📌 科目：<b>{html.escape(str(subject))}</b> ｜ 教師：<b>{html.escape(str(teacher))}</b>（僅比對同科目教材）
+    </div>
+    """
+
+    rows_html = []
+    for idx, q in enumerate(mapping_data.get("questions", []), start=1):
+        q_num = q.get("display_number") or f"第 {idx} 題"
+        primary_topic = q.get("primary_topic") or "未分類考點"
+        matches = q.get("matches", [])
+
+        if not matches:
+            rows_html.append(f"""
+            <div style="padding: 12px; margin-bottom: 8px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px;">
+                <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                    <span style="font-weight: 700; color: #1E293B;">{html.escape(str(q_num))}</span>
+                    <span style="padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: #E2E8F0; color: #475569;">未找到</span>
+                </div>
+                <div style="font-size: 13px; color: #334155; margin-bottom: 4px;"><b>主要考點：</b>{html.escape(str(primary_topic))}</div>
+                <div style="font-size: 12px; color: #64748B;">目前教材中未找到對應內容</div>
+            </div>
+            """)
+            continue
+
+        best = matches[0]
+        rel = best.get("relevance", "部分相關")
+        badge_bg = "#D1FAE5" if rel == "高度相關" else "#DBEAFE"
+        badge_fg = "#065F46" if rel == "高度相關" else "#1E40AF"
+        border_col = "#A7F3D0" if rel == "高度相關" else "#BFDBFE"
+
+        match_items_html = []
+        for m in matches:
+            m_title = html.escape(str(m.get("material_title", "未命名教材")))
+            m_loc = html.escape(str(m.get("section_info", "")))
+            m_rel = html.escape(str(m.get("relevance", "")))
+            m_score = m.get("score", 0.0)
+            m_snippet = html.escape(str(m.get("evidence_snippet", "")))
+            match_items_html.append(f"""
+            <div style="padding: 8px 10px; margin-top: 6px; background: #FFFFFF; border: 1px solid #E2E8F0; border-radius: 6px;">
+                <div style="font-size: 12px; color: #0F172A; font-weight: 600;">
+                    📖 {m_title} ｜ <span style="color: #2563EB;">{m_loc}</span> ｜ {m_rel}（{m_score} 分）
+                </div>
+                <div style="font-size: 12px; color: #475569; margin-top: 4px; line-height: 1.5;">
+                    <b>原文證據：</b>{m_snippet}
+                </div>
+            </div>
+            """)
+
+        best_title = html.escape(str(best.get("material_title", "")))
+        best_loc = html.escape(str(best.get("section_info", "")))
+        best_score = best.get("score", 0.0)
+        details_label = f"展開查看全部 {len(matches)} 個對應位置與原文證據"
+
+        rows_html.append(f"""
+        <div style="padding: 12px; margin-bottom: 8px; background: #FFFFFF; border: 1px solid {border_col}; border-radius: 8px;">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                <span style="font-weight: 700; color: #0F172A;">{html.escape(str(q_num))}</span>
+                <span style="padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; background: {badge_bg}; color: {badge_fg};">{html.escape(rel)}（{best_score} 分）</span>
+            </div>
+            <div style="font-size: 13px; color: #334155; margin-bottom: 4px;"><b>主要考點：</b>{html.escape(str(primary_topic))}</div>
+            <div style="font-size: 12px; color: #1E293B;"><b>最佳對應：</b>{best_title}（{best_loc}）</div>
+            <details style="margin-top: 6px;">
+                <summary style="cursor: pointer; font-size: 12px; color: #2563EB; font-weight: 600;">{details_label}</summary>
+                {''.join(match_items_html)}
+            </details>
+        </div>
+        """)
+
+    return summary_html + "".join(rows_html)
+
+
+def resolve_exam_and_style_dirs(
+    auth_identity: Optional[Dict[str, Any]],
+    *,
+    base_data_dir: Optional[str] = None,
+) -> Optional[Dict[str, str]]:
+    if not auth_identity:
+        return None
+    ctx = UserStorageContext.from_identity(auth_identity, base_data_dir=base_data_dir)
+    return {
+        "owner_user_id": ctx.effective_owner_id,
+        "exams_dir": ctx.get_path("exams", ensure_dir=True),
+        "teacher_styles_dir": ctx.get_path("teacher_styles", ensure_dir=True),
+    }
+
+
+def render_exams_page(
+    app_blocks: Optional[gr.Blocks] = None,
+    nav_radio: Optional[gr.Radio] = None,
+    page_name: str = "教師考題分析",
+    teacher_style_controller: Optional[TeacherStyleUIController] = None,
+    page_enter_token: Optional[gr.State] = None,
+    ai_session_id_state: Optional[gr.State] = None,
+    auth_identity_state: Optional[gr.State] = None,
+    guest_data_saved_token: Optional[gr.State] = None,
+):
+    """渲染教師考題分析中的『考題上傳、管理、檢視、題目切割與教師命題風格分析』頁面"""
+    local_ident_state = auth_identity_state if auth_identity_state is not None else gr.State(value=None)
+    local_saved_tok = guest_data_saved_token if guest_data_saved_token is not None else gr.State(value=0)
     with gr.Column(visible=False) as page_container:
         # 頁面標題說明
         gr.HTML("""
@@ -714,7 +860,7 @@ def render_exams_page():
             </div>
             """)
 
-            initial_rows, initial_choices = _format_exam_table_data()
+            initial_rows, initial_choices = [], []
 
             table_output = gr.Dataframe(
                 headers=["檔案名稱", "科目", "授課教師", "年份", "類型", "檔案大小", "上傳時間"],
@@ -754,7 +900,7 @@ def render_exams_page():
                 """)
                 with gr.Row():
                     edit_subject_input = gr.Textbox(label="科目名稱", placeholder="例如：統計學(一)", scale=3)
-                    edit_teacher_input = gr.Textbox(label="授課教師", placeholder="例如：皮世明", scale=2)
+                    edit_teacher_input = gr.Textbox(label="授課教師", placeholder="請輸入授課教師姓名", scale=2)
                     edit_year_input = gr.Textbox(label="考試學年度", placeholder="例如：113 學年度", scale=2)
                     edit_exam_type_input = gr.Dropdown(
                         label="考試類型",
@@ -832,19 +978,11 @@ def render_exams_page():
             </p>
             """)
 
-            # 初始群組選項
-            initial_groups = AnalysisService.get_subject_teacher_groups()
-            initial_group_choices = [g["label"] for g in initial_groups]
-            default_group = initial_group_choices[0] if initial_group_choices else None
-
-            # 初始學年度與類型篩選清單
+            # 初始群組選項（建構期不讀取全域舊資料，改由 page_enter_token 依身分載入）
+            initial_group_choices = []
+            default_group = None
             init_years = ["全部學年度"]
             init_types = ["全部考試類型"]
-            if initial_groups:
-                first_g = initial_groups[0]
-                opts = AnalysisService.get_filter_options(first_g["subject"], first_g["teacher"])
-                init_years = opts["years"]
-                init_types = opts["exam_types"]
 
             with gr.Row():
                 analysis_group_dropdown = gr.Dropdown(
@@ -938,6 +1076,27 @@ def render_exams_page():
                 """,
                 visible=True
             )
+
+        # 6B. 教師命題風格分析（TeacherStyleService 正式串接，供 AI 個人化練習參考）
+        render_teacher_style_panel(
+            controller=teacher_style_controller,
+            nav_radio=nav_radio,
+            page_enter_token=page_enter_token,
+            app_blocks=app_blocks,
+            page_name=page_name,
+            ai_session_id_state=ai_session_id_state,
+            auth_identity_state=local_ident_state,
+        )
+
+        # 7. 考題與教材對應分析 (可收合區塊)
+        with gr.Accordion("📚 考題與教材對應分析", open=False):
+            gr.HTML("""
+            <p style="margin: 0 0 12px 0; font-size: 13px; color: #64748B;">
+                依據上方選定的科目、教師與考卷，比對同科目已上傳教材的對應頁碼或 DOCX 段落位置。
+            </p>
+            """)
+            run_mapping_btn = gr.Button("📚 執行教材對應分析", variant="primary")
+            mapping_result_html = gr.HTML(value=_EMPTY_MAPPING_HTML)
 
         # ----------------- 事件處理邏輯 -----------------
         def handle_group_change(selected_group_label):
@@ -1345,17 +1504,41 @@ def render_exams_page():
                 </div>"""
             return msg, gr.update(visible=True), rows, gr.update(choices=choices, value=record_id)
 
+        def _scoped_exam(fn):
+            def _wrapped(*args):
+                ident = args[-1]
+                dirs = resolve_exam_and_style_dirs(ident)
+                if dirs:
+                    if teacher_style_controller is not None:
+                        from src.data.teacher_style_repository import JsonTeacherStyleRepository
+                        from src.data.teacher_style_service import TeacherStyleService
+                        ts_repo = JsonTeacherStyleRepository(storage_dir=dirs["teacher_styles_dir"])
+                        if getattr(teacher_style_controller, "service", None) is not None:
+                            teacher_style_controller.service = TeacherStyleService(repository=ts_repo)
+                    with exam_storage_scope(dirs["exams_dir"]):
+                        return fn(*args[:-1])
+                return fn(*args[:-1])
+            return _wrapped
+
         # 綁定上傳按鈕
+        _scoped_upload = _scoped_exam(handle_upload)
+
+        def _on_upload_exam_with_reminder(f, s, t, y, et, ident, cur_saved_tok):
+            res = _scoped_upload(f, s, t, y, et, ident)
+            ok = "✅" in str(res[0] if isinstance(res, tuple) and res else "")
+            tok_upd = ((cur_saved_tok or 0) + 1) if ok else gr.skip()
+            return (*res, tok_upd)
+
         upload_btn.click(
-            fn=handle_upload,
-            inputs=[file_input, subject_input, teacher_input, year_input, exam_type_input],
-            outputs=[status_output, status_output, table_output, target_dropdown, file_input, subject_input, teacher_input, year_input]
+            fn=_on_upload_exam_with_reminder,
+            inputs=[file_input, subject_input, teacher_input, year_input, exam_type_input, local_ident_state, local_saved_tok],
+            outputs=[status_output, status_output, table_output, target_dropdown, file_input, subject_input, teacher_input, year_input, local_saved_tok]
         )
 
         # 綁定載入考題內容按鈕 (輸出增加基本資訊 4 個編輯欄位)
         read_btn.click(
-            fn=handle_read_content,
-            inputs=[target_dropdown],
+            fn=_scoped_exam(handle_read_content),
+            inputs=[target_dropdown, local_ident_state],
             outputs=[
                 parse_status_banner, parse_status_banner, pdf_viewer_html, exam_text_display, questions_display_html,
                 edit_subject_input, edit_teacher_input, edit_year_input, edit_exam_type_input
@@ -1364,15 +1547,15 @@ def render_exams_page():
 
         # 綁定基本資訊儲存修改按鈕
         save_meta_btn.click(
-            fn=handle_save_meta,
-            inputs=[target_dropdown, edit_subject_input, edit_teacher_input, edit_year_input, edit_exam_type_input],
+            fn=_scoped_exam(handle_save_meta),
+            inputs=[target_dropdown, edit_subject_input, edit_teacher_input, edit_year_input, edit_exam_type_input, local_ident_state],
             outputs=[edit_meta_status, edit_meta_status, table_output, target_dropdown]
         )
 
         # 綁定開始辨識題目按鈕
         split_btn.click(
-            fn=handle_split_questions,
-            inputs=[target_dropdown],
+            fn=_scoped_exam(handle_split_questions),
+            inputs=[target_dropdown, local_ident_state],
             outputs=[split_status_banner, split_status_banner, questions_display_html]
         )
 
@@ -1385,8 +1568,8 @@ def render_exams_page():
 
         # 綁定刪除按鈕
         delete_btn.click(
-            fn=handle_delete,
-            inputs=[target_dropdown],
+            fn=_scoped_exam(handle_delete),
+            inputs=[target_dropdown, local_ident_state],
             outputs=[parse_status_banner, parse_status_banner, table_output, target_dropdown, pdf_viewer_html, exam_text_display, questions_display_html]
         )
 
@@ -1399,15 +1582,15 @@ def render_exams_page():
 
         # 綁定分析目標群組切換 (連動學年度與考試類型下拉)
         analysis_group_dropdown.change(
-            fn=handle_group_change,
-            inputs=[analysis_group_dropdown],
+            fn=_scoped_exam(handle_group_change),
+            inputs=[analysis_group_dropdown, local_ident_state],
             outputs=[analysis_year_dropdown, analysis_type_dropdown]
         )
 
         # 綁定執行統計分析按鈕
         run_analysis_btn.click(
-            fn=handle_run_analysis,
-            inputs=[analysis_group_dropdown, analysis_year_dropdown, analysis_type_dropdown],
+            fn=_scoped_exam(handle_run_analysis),
+            inputs=[analysis_group_dropdown, analysis_year_dropdown, analysis_type_dropdown, local_ident_state],
             outputs=[analysis_dashboard_html, analysis_questions_table, current_detailed_questions_state]
         )
 
@@ -1420,9 +1603,149 @@ def render_exams_page():
 
         # 綁定啟動 AI 考點分析按鈕
         run_ai_btn.click(
-            fn=handle_run_ai_analysis,
-            inputs=[analysis_group_dropdown, analysis_year_dropdown, analysis_type_dropdown, ai_api_key_input],
+            fn=_scoped_exam(handle_run_ai_analysis),
+            inputs=[analysis_group_dropdown, analysis_year_dropdown, analysis_type_dropdown, ai_api_key_input, local_ident_state],
             outputs=[ai_analysis_dashboard_html]
         )
+
+        # 考題與教材對應分析事件處理
+        def handle_run_mapping(selected_group_label, selected_year, selected_type):
+            if not selected_group_label:
+                return """<div style="padding: 16px; color: #92400E; background: #FEF3C7; border-radius: 8px;">⚠️ 請先選擇「科目 - 授課教師」。</div>"""
+            if " - " in selected_group_label:
+                parts = selected_group_label.split(" - ")
+                subj = parts[0].strip()
+                teacher = parts[1].strip()
+            else:
+                subj = selected_group_label
+                teacher = "未設定教師"
+
+            all_exams = ExamService.get_all_exams()
+            matched_exam = next(
+                (
+                    e for e in all_exams
+                    if (e.get("subject", "").strip() or "未設定科目") == subj
+                    and (e.get("teacher", "").strip() or "未設定教師") == teacher
+                    and (selected_year == "全部學年度" or (e.get("year", "").strip() or "未註明學年度") == selected_year)
+                    and (selected_type == "全部考試類型" or (e.get("exam_type", "").strip() or "未指定類型") == selected_type)
+                ),
+                None
+            )
+            if not matched_exam:
+                return """<div style="padding: 16px; color: #92400E; background: #FEF3C7; border-radius: 8px;">⚠️ 查無符合篩選條件的考卷紀錄。</div>"""
+
+            exam_id = matched_exam.get("id") or matched_exam.get("exam_id")
+            mapping_data = MappingService.map_exam_topics_to_materials(
+                exam_id=exam_id,
+                subject=subj,
+                teacher=teacher,
+                year=selected_year or "全部學年度",
+                exam_type=selected_type or "全部考試類型",
+            )
+            return _render_material_mapping_html(mapping_data)
+
+        def handle_reset_mapping():
+            return _EMPTY_MAPPING_HTML
+
+        run_mapping_btn.click(
+            fn=_scoped_exam(handle_run_mapping),
+            inputs=[analysis_group_dropdown, analysis_year_dropdown, analysis_type_dropdown, local_ident_state],
+            outputs=[mapping_result_html]
+        )
+        analysis_group_dropdown.change(fn=handle_reset_mapping, inputs=[], outputs=[mapping_result_html])
+        analysis_year_dropdown.change(fn=handle_reset_mapping, inputs=[], outputs=[mapping_result_html])
+        analysis_type_dropdown.change(fn=handle_reset_mapping, inputs=[], outputs=[mapping_result_html])
+
+        def _on_exams_page_enter(ident):
+            dirs = resolve_exam_and_style_dirs(ident)
+            empty_pdf = """<div style="padding: 40px; text-align: center; color: #94A3B8;">請先從上方選單選擇考題，再點擊「載入與檢視考題內容」。</div>"""
+            empty_questions = """<div style="padding: 30px; text-align: center; color: #94A3B8;">請先從上方選取一份考題，再點擊「🧩 開始辨識與切割題目」按鈕。</div>"""
+            empty_dash = """
+                <div style="padding: 30px; text-align: center; color: #64748B; background: #F8FAFC; border-radius: 8px; border: 1px dashed #CBD5E1;">
+                    請選擇上方的分析目標與篩選條件後，點擊「📊 執行統計分析」查看報表。
+                </div>
+                """
+            empty_ai = """
+                <div style="padding: 25px; text-align: center; color: #64748B; background: #F8FAFC; border-radius: 8px; border: 1px dashed #CBD5E1;">
+                    點擊上方「🤖 啟動 AI 考點與出題風格分析」，系統將分析目前選定考卷的常考知識點、重要公式、專有名詞與出題型態。
+                </div>
+                """
+            if not dirs:
+                return (
+                    [],
+                    gr.update(choices=[], value=None),
+                    gr.update(choices=[], value=None),
+                    gr.update(choices=["全部學年度"], value="全部學年度"),
+                    gr.update(choices=["全部考試類型"], value="全部考試類型"),
+                    empty_pdf,
+                    "",
+                    empty_questions,
+                    empty_dash,
+                    empty_ai,
+                    _EMPTY_MAPPING_HTML,
+                    "",
+                    "",
+                    "",
+                    "期中考",
+                )
+            if teacher_style_controller is not None:
+                from src.data.teacher_style_repository import JsonTeacherStyleRepository
+                from src.data.teacher_style_service import TeacherStyleService
+                ts_repo = JsonTeacherStyleRepository(storage_dir=dirs["teacher_styles_dir"])
+                if getattr(teacher_style_controller, "service", None) is not None:
+                    teacher_style_controller.service = TeacherStyleService(repository=ts_repo)
+            with exam_storage_scope(dirs["exams_dir"]):
+                rows, choices = _format_exam_table_data()
+                groups = AnalysisService.get_subject_teacher_groups()
+                group_choices = [g["label"] for g in groups]
+                def_group = group_choices[0] if group_choices else None
+                years = ["全部學年度"]
+                types = ["全部考試類型"]
+                if groups:
+                    fg = groups[0]
+                    opts = AnalysisService.get_filter_options(fg["subject"], fg["teacher"])
+                    years = opts["years"]
+                    types = opts["exam_types"]
+            return (
+                rows,
+                gr.update(choices=choices, value=None),
+                gr.update(choices=group_choices, value=def_group),
+                gr.update(choices=years, value="全部學年度"),
+                gr.update(choices=types, value="全部考試類型"),
+                empty_pdf,
+                "",
+                empty_questions,
+                empty_dash,
+                empty_ai,
+                _EMPTY_MAPPING_HTML,
+                "",
+                "",
+                "",
+                "期中考",
+            )
+
+        if page_enter_token is not None:
+            page_enter_token.change(
+                fn=_on_exams_page_enter,
+                inputs=[local_ident_state],
+                outputs=[
+                    table_output,
+                    target_dropdown,
+                    analysis_group_dropdown,
+                    analysis_year_dropdown,
+                    analysis_type_dropdown,
+                    pdf_viewer_html,
+                    exam_text_display,
+                    questions_display_html,
+                    analysis_dashboard_html,
+                    ai_analysis_dashboard_html,
+                    mapping_result_html,
+                    edit_subject_input,
+                    edit_teacher_input,
+                    edit_year_input,
+                    edit_exam_type_input,
+                ],
+                queue=False,
+            )
 
     return page_container

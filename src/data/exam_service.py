@@ -13,18 +13,46 @@ import uuid
 import shutil
 from datetime import datetime
 from typing import List, Dict, Any, Optional
+import contextvars
+from contextlib import contextmanager
 from src.config import EXAM_UPLOADS_DIR, EXAM_METADATA_FILE
+
+_ACTIVE_EXAM_DIR: contextvars.ContextVar[Optional[str]] = contextvars.ContextVar(
+    "studyflow_active_exam_dir", default=None
+)
+
+
+@contextmanager
+def exam_storage_scope(storage_dir: Optional[str]):
+    """暫時將 ExamService 儲存路徑切換至指定使用者專屬目錄。"""
+    token = _ACTIVE_EXAM_DIR.set(os.path.abspath(storage_dir) if storage_dir else None)
+    try:
+        yield
+    finally:
+        _ACTIVE_EXAM_DIR.reset(token)
 
 class ExamService:
     """提供考題檔案與資料的增刪查服務"""
 
+    @staticmethod
+    def _uploads_dir() -> str:
+        scoped = _ACTIVE_EXAM_DIR.get()
+        return os.path.join(scoped, "files") if scoped else EXAM_UPLOADS_DIR
+
+    @staticmethod
+    def _metadata_file() -> str:
+        scoped = _ACTIVE_EXAM_DIR.get()
+        return os.path.join(scoped, "exams_metadata.json") if scoped else EXAM_METADATA_FILE
+
     @classmethod
     def _ensure_storage(cls):
         """確保上傳目錄與中繼資料儲存檔存在"""
-        os.makedirs(EXAM_UPLOADS_DIR, exist_ok=True)
-        if not os.path.exists(EXAM_METADATA_FILE):
+        uploads_dir = cls._uploads_dir()
+        meta_file = cls._metadata_file()
+        os.makedirs(uploads_dir, exist_ok=True)
+        if not os.path.exists(meta_file):
             try:
-                with open(EXAM_METADATA_FILE, "w", encoding="utf-8") as f:
+                with open(meta_file, "w", encoding="utf-8") as f:
                     json.dump([], f, ensure_ascii=False, indent=2)
             except Exception as e:
                 print(f"[ExamService] 初始化中繼檔案失敗: {e}")
@@ -34,7 +62,7 @@ class ExamService:
         """讀取所有考題紀錄"""
         cls._ensure_storage()
         try:
-            with open(EXAM_METADATA_FILE, "r", encoding="utf-8") as f:
+            with open(cls._metadata_file(), "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception as e:
             print(f"[ExamService] 讀取紀錄失敗: {e}")
@@ -45,7 +73,7 @@ class ExamService:
         """保存考題紀錄清單"""
         cls._ensure_storage()
         try:
-            with open(EXAM_METADATA_FILE, "w", encoding="utf-8") as f:
+            with open(cls._metadata_file(), "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
         except Exception as e:
             print(f"[ExamService] 寫入紀錄失敗: {e}")
@@ -101,7 +129,7 @@ class ExamService:
             # 產生唯一的內部檔名避免撞名，同時保留原檔名供檢視
             file_id = str(uuid.uuid4())[:8]
             safe_filename = f"{datetime.now().strftime('%Y%m%d%H%M%S')}_{file_id}_{orig_filename}"
-            dest_path = os.path.join(EXAM_UPLOADS_DIR, safe_filename)
+            dest_path = os.path.join(cls._uploads_dir(), safe_filename)
 
             # 實體複製檔案到 data/uploads/exams
             shutil.copy2(src_path, dest_path)

@@ -16,10 +16,16 @@
 """
 
 import os
+import urllib.parse
 import gradio as gr
-from typing import List, Dict, Any, Tuple
-from src.data.material_service import MaterialService
+from typing import List, Dict, Any, Optional, Tuple
+from src.data.material_service import MaterialService, material_storage_scope
+from src.data.user_storage_context import UserStorageContext
 from src.config import MATERIAL_UPLOADS_DIR
+from src.ui.pages.taxonomy_panel import (
+    TaxonomyManagementController,
+    render_taxonomy_management_panel,
+)
 
 def _format_materials_table_data(subject_filter: str = "全部科目") -> Tuple[List[List[str]], List[Tuple[str, str]]]:
     """
@@ -54,6 +60,10 @@ def _format_materials_table_data(subject_filter: str = "全部科目") -> Tuple[
             extent_display = f"{section_count} 區塊 (段落/表格)"
 
         status = m.get("parse_status", "未解析")
+        if file_type == "PDF" and status == "已解析":
+            ocr_st = MaterialService.get_material_ocr_status(m_id)
+            if ocr_st.get("state") and ocr_st["state"] != "not_needed":
+                status = f"{status}｜{ocr_st['label']}"
         size_display = m.get("file_size_display", "")
         upload_time = m.get("upload_time", "")
 
@@ -74,7 +84,11 @@ def _format_materials_table_data(subject_filter: str = "全部科目") -> Tuple[
 
     return rows, choices
 
-def _render_parsed_content_html(content: Dict[str, Any], filename: str) -> str:
+def _render_parsed_content_html(
+    content: Dict[str, Any],
+    filename: str,
+    ocr_status: Optional[Dict[str, Any]] = None,
+) -> str:
     """
     產生結構化解析內容的 HTML：
     - PDF：依頁碼產生摺疊卡片，顯示每頁文字與字數
@@ -101,11 +115,42 @@ def _render_parsed_content_html(content: Dict[str, Any], filename: str) -> str:
             </div>
             """
 
+        ocr_banner_html = ""
+        if isinstance(ocr_status, dict) and ocr_status.get("state") not in (None, "not_needed"):
+            st = ocr_status["state"]
+            pal = {
+                "not_started": ("#92400E", "#FFFBEB", "#FCD34D"),
+                "processing": ("#1E40AF", "#EFF6FF", "#93C5FD"),
+                "completed": ("#166534", "#F0FDF4", "#86EFAC"),
+                "completed_with_failures": ("#9A3412", "#FFF7ED", "#FDBA74"),
+            }
+            fg, bg, bd = pal.get(st, ("#334155", "#F8FAFC", "#CBD5E1"))
+            ocr_banner_html = (
+                f'<div class="sf-ocr-status-banner" data-ocr-state="{st}" '
+                f'style="margin-bottom: 10px; padding: 9px 12px; border-radius: 6px; '
+                f'background: {bg}; border: 1px solid {bd}; color: {fg}; font-size: 12.5px;">'
+                f'<b>本機 OCR 狀態：</b>{ocr_status.get("label", "")} '
+                f'（總頁數：{ocr_status.get("total_pages", total_pages)} ｜ '
+                f'已完成：{ocr_status.get("succeeded_pages", 0)}/{ocr_status.get("total_ocr_pages", 0)} 頁 ｜ '
+                f'待辨識：{ocr_status.get("pending_pages", 0)} 頁 ｜ '
+                f'失敗：{ocr_status.get("failed_pages", 0)} 頁；可點擊「重新整理」或重新載入查看最新進度）'
+                "</div>"
+            )
+
         page_blocks = []
+        page_cache_map = content.get("page_cache") if isinstance(content.get("page_cache"), dict) else {}
         for p in pages:
             p_num = p.get("page", 1)
             p_text = p.get("text", "")
             p_chars = p.get("char_count", len(p_text))
+            pc_item = page_cache_map.get(str(p_num)) if isinstance(page_cache_map, dict) else None
+            pc_st = str(pc_item.get("extraction_status") or "").lower() if isinstance(pc_item, dict) else ""
+            if not p_text.strip() and pc_st == "pending":
+                empty_hint = '<span style="color: #2563EB;">(本頁為掃描圖片頁，背景本機 OCR 待辨識中…)</span>'
+            elif not p_text.strip() and pc_st == "failed":
+                empty_hint = '<span style="color: #DC2626;">(本頁本機 OCR 辨識失敗，已保留原檔並可於後續重試)</span>'
+            else:
+                empty_hint = '<span style="color: #94A3B8;">(本頁無文字)</span>'
             
             # 轉換文字換行為 HTML
             safe_text = p_text.replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
@@ -117,7 +162,7 @@ def _render_parsed_content_html(content: Dict[str, Any], filename: str) -> str:
                     <span style="font-size: 11px; color: #64748B; font-weight: 500;">字數：{p_chars} 字</span>
                 </summary>
                 <div style="padding: 12px 16px; font-size: 13px; color: #334155; line-height: 1.6; background: #FFFFFF; max-height: 350px; overflow-y: auto; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;">
-                    {safe_text or '<span style="color: #94A3B8;">(本頁無文字)</span>'}
+                    {safe_text or empty_hint}
                 </div>
             </details>
             """)
@@ -131,6 +176,7 @@ def _render_parsed_content_html(content: Dict[str, Any], filename: str) -> str:
                 </div>
                 <span class="sf-badge badge-primary">PDF 逐頁檢視</span>
             </div>
+            {ocr_banner_html}
             {"".join(page_blocks)}
         </div>
         """
@@ -199,8 +245,23 @@ def _render_parsed_content_html(content: Dict[str, Any], filename: str) -> str:
 
     return f"<div style='padding: 20px; color: #64748B;'>未知檔案格式：{file_type}</div>"
 
-def render_materials_page():
-    """渲染 StudyFlow 教材管理頁面"""
+def _resolve_material_dir(auth_identity: Optional[Dict[str, Any]]) -> Optional[str]:
+    if not auth_identity:
+        return None
+    ctx = UserStorageContext.from_identity(auth_identity)
+    return ctx.get_path("materials", ensure_dir=True)
+
+
+def render_materials_page(
+    *,
+    taxonomy_controller: Optional[TaxonomyManagementController] = None,
+    auth_identity_state: Optional[gr.State] = None,
+    page_enter_token: Optional[gr.State] = None,
+    guest_data_saved_token: Optional[gr.State] = None,
+):
+    """渲染 StudyFlow 教材管理頁面（含預設收合之彈性科目分類管理・AI 建議審核・舊資料整併面板）"""
+    ident_state = auth_identity_state if auth_identity_state is not None else gr.State(value=None)
+    local_saved_tok = guest_data_saved_token if guest_data_saved_token is not None else gr.State(value=0)
     with gr.Column(visible=False) as page_container:
         # 頁面標題說明
         gr.HTML("""
@@ -244,7 +305,7 @@ def render_materials_page():
                         )
                         upload_teacher_input = gr.Textbox(
                             label="授課教師 (選填)",
-                            placeholder="例如：皮世明、陳教授",
+                            placeholder="請輸入授課教師姓名",
                             interactive=True,
                             scale=2
                         )
@@ -278,8 +339,9 @@ def render_materials_page():
             """)
 
             # 初始科目清單與表格資料
-            initial_subjects = ["全部科目"] + MaterialService.get_all_subjects()
-            initial_rows, initial_choices = _format_materials_table_data("全部科目")
+            # 建構期不讀取全域舊教材，改由 page_enter_token 依當前身分載入
+            initial_subjects = ["全部科目"]
+            initial_rows, initial_choices = [], []
 
             with gr.Row():
                 subject_filter_dropdown = gr.Dropdown(
@@ -446,13 +508,15 @@ def render_materials_page():
             stored_name = m.get("stored_filename", "")
             file_type = m.get("file_type", "")
 
-            # 1. 讀取結構化文字解析內容
+            # 1. 讀取結構化文字解析內容與真實本機 OCR 狀態
             content = MaterialService.get_material_content(material_id) or {}
-            parsed_html = _render_parsed_content_html(content, filename)
+            ocr_st = MaterialService.get_material_ocr_status(material_id)
+            parsed_html = _render_parsed_content_html(content, filename, ocr_status=ocr_st)
 
-            # 2. 準備原始檔案預覽 HTML
+            # 2. 準備原始檔案預覽 HTML（使用經伺服器端 Session 驗證的專屬預覽路由，支援中文／特殊字元與跨使用者嚴格隔離）
+            safe_mid = urllib.parse.quote(str(material_id), safe="")
             if file_type == "PDF":
-                pdf_url = f"/file={file_path.replace(os.sep, '/')}"
+                pdf_url = f"/api/materials/{safe_mid}/preview#view=FitH"
                 preview_html = f"""
                 <div style="width: 100%; border: 1px solid #E2E8F0; border-radius: 8px; overflow: hidden; background: #525659; box-shadow: 0 2px 4px rgba(0,0,0,0.05);">
                     <div style="padding: 8px 12px; background: #1E293B; color: #FFFFFF; font-size: 12px; display: flex; justify-content: space-between; align-items: center;">
@@ -463,7 +527,7 @@ def render_materials_page():
                 </div>
                 """
             else:
-                docx_url = f"/file={file_path.replace(os.sep, '/')}"
+                docx_url = f"/api/materials/{safe_mid}/preview"
                 preview_html = f"""
                 <div style="padding: 30px; background: #F8FAFC; border: 1px solid #E2E8F0; border-radius: 8px; text-align: center;">
                     <div style="font-size: 36px; margin-bottom: 8px;">📝</div>
@@ -565,14 +629,27 @@ def render_materials_page():
             return None, "", "", "", "", gr.update(visible=False)
 
         # ----------------- 事件綁定 -----------------
+        def _scoped(fn):
+            def _wrapped(*args):
+                ident = args[-1]
+                with material_storage_scope(_resolve_material_dir(ident)):
+                    return fn(*args[:-1])
+            return _wrapped
 
         # 1. 上傳按鈕
+        def _on_upload_material_with_reminder(f, s, t, c, w, flt, ident, cur_saved_tok):
+            with material_storage_scope(_resolve_material_dir(ident)):
+                res = handle_upload_material(f, s, t, c, w, flt)
+            ok = "✅" in str(res[0] if isinstance(res, tuple) and res else "")
+            tok_upd = ((cur_saved_tok or 0) + 1) if ok else gr.skip()
+            return (*res, tok_upd)
+
         upload_submit_btn.click(
-            fn=handle_upload_material,
-            inputs=[upload_file_input, upload_subject_input, upload_teacher_input, upload_chapter_input, upload_week_input, subject_filter_dropdown],
+            fn=_on_upload_material_with_reminder,
+            inputs=[upload_file_input, upload_subject_input, upload_teacher_input, upload_chapter_input, upload_week_input, subject_filter_dropdown, ident_state, local_saved_tok],
             outputs=[
                 upload_status_banner, upload_status_banner, materials_table_output, target_material_dropdown, subject_filter_dropdown,
-                upload_file_input, upload_subject_input, upload_teacher_input, upload_chapter_input, upload_week_input
+                upload_file_input, upload_subject_input, upload_teacher_input, upload_chapter_input, upload_week_input, local_saved_tok,
             ]
         )
 
@@ -585,22 +662,22 @@ def render_materials_page():
 
         # 2. 科目篩選選單切換
         subject_filter_dropdown.change(
-            fn=handle_filter_subject,
-            inputs=[subject_filter_dropdown],
+            fn=_scoped(handle_filter_subject),
+            inputs=[subject_filter_dropdown, ident_state],
             outputs=[materials_table_output, target_material_dropdown]
         )
 
         # 重新整理按鈕
         refresh_list_btn.click(
-            fn=handle_refresh,
-            inputs=[subject_filter_dropdown],
+            fn=_scoped(handle_refresh),
+            inputs=[subject_filter_dropdown, ident_state],
             outputs=[materials_table_output, target_material_dropdown, subject_filter_dropdown]
         )
 
         # 3. 載入教材按鈕
         load_material_btn.click(
-            fn=handle_load_material,
-            inputs=[target_material_dropdown],
+            fn=_scoped(handle_load_material),
+            inputs=[target_material_dropdown, ident_state],
             outputs=[
                 material_action_status, material_action_status, parsed_content_html, file_preview_html,
                 edit_m_subject, edit_m_teacher, edit_m_chapter, edit_m_week
@@ -609,15 +686,15 @@ def render_materials_page():
 
         # 4. 儲存修改按鈕
         save_m_meta_btn.click(
-            fn=handle_save_material_meta,
-            inputs=[target_material_dropdown, edit_m_subject, edit_m_teacher, edit_m_chapter, edit_m_week, subject_filter_dropdown],
+            fn=_scoped(handle_save_material_meta),
+            inputs=[target_material_dropdown, edit_m_subject, edit_m_teacher, edit_m_chapter, edit_m_week, subject_filter_dropdown, ident_state],
             outputs=[edit_m_status, edit_m_status, materials_table_output, target_material_dropdown, subject_filter_dropdown]
         )
 
         # 5. 刪除教材按鈕
         delete_material_btn.click(
-            fn=handle_delete_material,
-            inputs=[target_material_dropdown, subject_filter_dropdown],
+            fn=_scoped(handle_delete_material),
+            inputs=[target_material_dropdown, subject_filter_dropdown, ident_state],
             outputs=[
                 material_action_status, material_action_status, materials_table_output, target_material_dropdown,
                 parsed_content_html, file_preview_html, edit_m_subject, edit_m_teacher, edit_m_chapter, edit_m_week
@@ -630,5 +707,60 @@ def render_materials_page():
             inputs=[material_view_mode_selector],
             outputs=[parsed_view_container, original_view_container]
         )
+
+        # 7. 彈性科目分類管理、AI 分類建議審核與舊資料整併確認（預設收合，融入教材管理頁）
+        render_taxonomy_management_panel(controller=taxonomy_controller)
+
+        def _on_materials_page_enter(ident):
+            mat_dir = _resolve_material_dir(ident)
+            empty_parsed = "<div style='padding: 24px; text-align: center; color: #94A3B8;'>請先從上方選取一份教材，再點擊「📖 載入與檢視教材內容」。</div>"
+            empty_preview = "<div style='padding: 24px; text-align: center; color: #94A3B8;'>請先從上方選取一份教材，再點擊「📖 載入與檢視教材內容」。</div>"
+            if not mat_dir:
+                return (
+                    [],
+                    gr.update(choices=[], value=None),
+                    gr.update(choices=["全部科目"], value="全部科目"),
+                    gr.update(value="", visible=False),
+                    empty_parsed,
+                    empty_preview,
+                    "",
+                    "",
+                    "",
+                    "",
+                )
+            with material_storage_scope(mat_dir):
+                subjects = ["全部科目"] + MaterialService.get_all_subjects()
+                rows, choices = _format_materials_table_data("全部科目")
+            return (
+                rows,
+                gr.update(choices=choices, value=None),
+                gr.update(choices=subjects, value="全部科目"),
+                gr.update(value="", visible=False),
+                empty_parsed,
+                empty_preview,
+                "",
+                "",
+                "",
+                "",
+            )
+
+        if page_enter_token is not None:
+            page_enter_token.change(
+                fn=_on_materials_page_enter,
+                inputs=[ident_state],
+                outputs=[
+                    materials_table_output,
+                    target_material_dropdown,
+                    subject_filter_dropdown,
+                    material_action_status,
+                    parsed_content_html,
+                    file_preview_html,
+                    edit_m_subject,
+                    edit_m_teacher,
+                    edit_m_chapter,
+                    edit_m_week,
+                ],
+                queue=False,
+            )
 
     return page_container

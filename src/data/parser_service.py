@@ -10,11 +10,42 @@
 2. 使用 python-docx 讀取 DOCX 檔案（段落與表格文字讀取）
 3. 提供統一的解析介面與統計資訊 (頁數/段落數、總字數、讀取狀態)
 """
+import base64
 import os
-from typing import Dict, Any, List
+import re
+from typing import Dict, Any, List, Optional, Sequence, Tuple
+
+TEXTBOOK_PARSER_VERSION = "textbook-v2.0"
+
+# 常見 PowerPoint / Word 項目符號 PUA 字碼（僅在行首出現時可安全轉為項目符號；句中出現仍視為潛在符號遺失）
+_SAFE_BULLET_PUA_CODEPOINTS = frozenset({
+    0xF06C,  # Wingdings solid circle
+    0xF06E,  # Wingdings solid square
+    0xF071,  # Wingdings hollow square
+    0xF076,  # Wingdings diamond
+    0xF0A7,  # Wingdings small square
+    0xF0A8,  # Wingdings hollow square
+    0xF0B7,  # Symbol bullet
+    0xF0D8,  # Wingdings arrow bullet
+    0xF0FC,  # Wingdings checkmark
+    0xF0A0,  # Wingdings small dot
+})
+
+_PUA_CHAR_RE = re.compile(r"[\uE000-\uF8FF]")
+_LINE_LEAD_PUA_RE = re.compile(r"^(\s*)([\uE000-\uF8FF])(\s*)")
+_BROKEN_SUBSCRIPT_LINE_RE = re.compile(
+    r"(?:P\s*\([^)]+\)\s*(?:=|\+)|\b(?:and|or)\s+[A-Za-z]\s*\)\s*(?:\+|\b))"
+)
+_DANGLING_INDEX_TOKENS_RE = re.compile(
+    r"(?:(?:\s+\d){2,}|\s+1\s+2\s+[a-zA-Z]\b|\+\s+\+|\(\s*[A-Za-z]\s*\|\s*[A-Za-z]\s*\))"
+)
+_MATH_CLUE_RE = re.compile(
+    r"(?:P\s*\(|=\s*|\bBayes\b|\bPermutation\b|\bCombination\b|\bProbability\b|公式|定理|排列|組合|機率|複雜度|O\()"
+)
+
 
 class DocumentParserService:
-    """提供 PDF 與 DOCX 考題文字內容擷取"""
+    """提供 PDF 與 DOCX 考題與教材文字內容擷取"""
 
     @classmethod
     def _parse_page_layout(cls, page, page_num: int, total_pages: int) -> str:
@@ -258,16 +289,484 @@ class DocumentParserService:
                 "char_count": 0
             }
 
-    # ==================== 教材結構化解析引擎 (Material Structured Parser) ====================
+    # ==================== 教材專用結構化與視覺分流解析引擎 (Textbook Parser v2) ====================
 
     @classmethod
-    def extract_structured_pdf(cls, file_path: str) -> Dict[str, Any]:
+    def _extract_textbook_page_blocks(cls, page) -> Tuple[str, bool]:
+        """以 PyMuPDF 文字區塊幾何座標依閱讀順序重建教材頁面文字。
+        - 自動偵測真正雙欄投影片／講義（左欄先讀完、再讀右欄），避免 sort=True 將左右兩欄黏成同一行。
+        - 絕不裁切左右邊界、絕不插入考卷標籤【考題內容】。
+        回傳：(raw_text, is_two_column)
         """
-        針對教材之結構化 PDF 解析：
-        - 逐頁獨立擷取文字
-        - 嚴格保留每頁原始頁碼 (page: 1, 2, ...)
-        - 獨立保存每頁字串與字數統計
-        - 產出 pages 結構化清單供日後章節對齊與精準檢索
+        w = float(page.rect.width or 1.0)
+        h = float(page.rect.height or 1.0)
+        mid_x = w * 0.5
+        tol_x = w * 0.04
+
+        raw_blocks = page.get_text("blocks") or []
+        text_blocks: List[Dict[str, Any]] = []
+        for blk in raw_blocks:
+            if len(blk) < 7 or blk[6] != 0:
+                continue
+            x0, y0, x1, y1, text = float(blk[0]), float(blk[1]), float(blk[2]), float(blk[3]), str(blk[4] or "")
+            cleaned_lines = [ln.rstrip() for ln in text.splitlines() if ln.strip()]
+            if not cleaned_lines:
+                continue
+            joined = "\n".join(cleaned_lines)
+            text_blocks.append({
+                "x0": x0,
+                "y0": y0,
+                "x1": x1,
+                "y1": y1,
+                "text": joined,
+                "char_len": len(joined.strip()),
+            })
+
+        if not text_blocks:
+            return "", False
+
+        # 偵測是否為真實雙欄版面（排除頁尾單純頁碼）
+        left_col: List[Dict[str, Any]] = []
+        right_col: List[Dict[str, Any]] = []
+        other_blocks: List[Dict[str, Any]] = []
+
+        for b in text_blocks:
+            is_tiny_footer = b["y0"] >= h * 0.88 and b["char_len"] <= 10
+            if not is_tiny_footer and b["x1"] <= mid_x + tol_x:
+                left_col.append(b)
+            elif not is_tiny_footer and b["x0"] >= mid_x - tol_x:
+                right_col.append(b)
+            else:
+                other_blocks.append(b)
+
+        is_two_column = False
+        if left_col and right_col:
+            left_chars = sum(b["char_len"] for b in left_col)
+            right_chars = sum(b["char_len"] for b in right_col)
+            min_ly = min(b["y0"] for b in left_col)
+            max_ly = max(b["y1"] for b in left_col)
+            min_ry = min(b["y0"] for b in right_col)
+            max_ry = max(b["y1"] for b in right_col)
+            v_overlap = min(max_ly, max_ry) - max(min_ly, min_ry)
+            if left_chars >= 12 and right_chars >= 12 and v_overlap >= 18.0:
+                is_two_column = True
+
+        if is_two_column:
+            col_top = min(min(b["y0"] for b in left_col), min(b["y0"] for b in right_col))
+            above = sorted(
+                [b for b in other_blocks if b["y0"] < col_top],
+                key=lambda b: (round(b["y0"], 1), round(b["x0"], 1)),
+            )
+            below = sorted(
+                [b for b in other_blocks if b["y0"] >= col_top],
+                key=lambda b: (round(b["y0"], 1), round(b["x0"], 1)),
+            )
+            left_sorted = sorted(left_col, key=lambda b: (round(b["y0"], 1), round(b["x0"], 1)))
+            right_sorted = sorted(right_col, key=lambda b: (round(b["y0"], 1), round(b["x0"], 1)))
+            ordered = above + left_sorted + right_sorted + below
+        else:
+            ordered = sorted(text_blocks, key=lambda b: (round(b["y0"], 1), round(b["x0"], 1)))
+
+        raw_text = "\n\n".join(b["text"] for b in ordered).strip()
+        return raw_text, is_two_column
+
+    @classmethod
+    def _extract_page_tables_markdown(cls, page) -> List[Dict[str, Any]]:
+        """安全擷取 PDF 頁面中的結構化表格並轉為 Markdown 格式。"""
+        tables_out: List[Dict[str, Any]] = []
+        try:
+            finder = page.find_tables()
+            found_tables = getattr(finder, "tables", None) or []
+        except Exception:
+            return tables_out
+
+        for idx, tbl in enumerate(found_tables, start=1):
+            try:
+                rows_raw = tbl.extract() or []
+            except Exception:
+                continue
+            rows: List[List[str]] = []
+            for r in rows_raw:
+                if not isinstance(r, (list, tuple)):
+                    continue
+                cleaned_row = [re.sub(r"\s+", " ", str(c or "")).strip() for c in r]
+                if any(cleaned_row):
+                    rows.append(cleaned_row)
+            if len(rows) < 2:
+                continue
+            col_count = max(len(r) for r in rows)
+            if col_count < 2:
+                continue
+            normalized_rows = [r + [""] * (col_count - len(r)) for r in rows]
+            header = normalized_rows[0]
+            md_lines = [
+                "| " + " | ".join(c.replace("|", "\\|") for c in header) + " |",
+                "| " + " | ".join(["---"] * col_count) + " |",
+            ]
+            for r in normalized_rows[1:]:
+                md_lines.append("| " + " | ".join(c.replace("|", "\\|") for c in r) + " |")
+            tables_out.append({
+                "table_index": idx,
+                "row_count": len(normalized_rows),
+                "col_count": col_count,
+                "markdown": "\n".join(md_lines),
+            })
+        return tables_out
+
+    @classmethod
+    def _analyze_text_pua_and_formulas(cls, raw_text: str) -> Dict[str, Any]:
+        """分析原始文字中的 PUA 編碼字元與疑似破損數學公式。
+        原則：
+        1. 絕不把「刪除所有 PUA 字元」視為已修復公式；僅行首確定為項目符號者轉為 '• '。
+        2. 句中或非項目符號之 PUA 一律以顯式標記 '[SYM?]' 保留位置，並標記 suspected_formula_encoding_loss。
+        3. 同時偵測垂直分式／下標斷裂（如 'P(A) = P(A and B ) + ... 1 2 k'）。
+        """
+        pua_chars = _PUA_CHAR_RE.findall(raw_text or "")
+        pua_char_count = len(pua_chars)
+        non_bullet_pua_count = 0
+        out_lines: List[str] = []
+
+        for line in (raw_text or "").splitlines():
+            work = line
+            m = _LINE_LEAD_PUA_RE.match(work)
+            if m and ord(m.group(2)) in _SAFE_BULLET_PUA_CODEPOINTS:
+                work = f"{m.group(1)}• {work[m.end():]}"
+            # 剩餘 PUA 字元不得靜默刪除：以 [SYM?] 顯式標示，保留可能遺失的數學符號位置
+            remaining_pua = _PUA_CHAR_RE.findall(work)
+            if remaining_pua:
+                non_bullet_pua_count += len(remaining_pua)
+                work = _PUA_CHAR_RE.sub("[SYM?]", work)
+            out_lines.append(work)
+
+        clean_text = "\n".join(out_lines).strip()
+        broken_formula_lines = 0
+        for ln in out_lines:
+            s = ln.strip()
+            if not s:
+                continue
+            if _BROKEN_SUBSCRIPT_LINE_RE.search(s) and _DANGLING_INDEX_TOKENS_RE.search(s):
+                broken_formula_lines += 1
+            elif "P(" in s and re.search(r"\+\s+\+|\b[A-Za-z]\s*\)\s*(?:\+|=)?\s*$", s):
+                broken_formula_lines += 1
+            elif re.search(r"\bP\s*\(\s*[A-Za-z]\s*\|\s*[A-Za-z]\s*\)\s*P\s*\(\s*[A-Za-z]\s*\)", s):
+                # 常見貝氏公式分母脫落特徵
+                if not re.search(r"/|÷", s):
+                    broken_formula_lines += 1
+
+        has_math_clue = bool(_MATH_CLUE_RE.search(clean_text))
+        suspected_formula_encoding_loss = bool(
+            (non_bullet_pua_count >= 1 and (has_math_clue or non_bullet_pua_count >= 2))
+            or broken_formula_lines >= 1
+        )
+
+        return {
+            "clean_text": clean_text,
+            "pua_char_count": pua_char_count,
+            "non_bullet_pua_count": non_bullet_pua_count,
+            "broken_formula_lines": broken_formula_lines,
+            "suspected_formula_encoding_loss": suspected_formula_encoding_loss,
+        }
+
+    @classmethod
+    def triage_visual_pages(
+        cls,
+        pages: Sequence[Dict[str, Any]],
+        *,
+        max_vision_pages: int = 16,
+        pinned_pages: Optional[Sequence[int]] = None,
+    ) -> Dict[str, Any]:
+        """視覺頁面分流器（Visual Page Triage）：
+        - max_vision_pages 預設 16，可依使用者或執行策略自由調整（>= 0）。
+        - pinned_pages（使用者手動指定必看頁）最高優先，永不被自動排序擠出。
+        - 超過上限時誠實回報 skipped_budget_pages，絕不假裝已看懂未解析頁面。
+        """
+        if isinstance(max_vision_pages, bool) or not isinstance(max_vision_pages, int) or max_vision_pages < 0:
+            raise ValueError(f"max_vision_pages 必須為 >= 0 的整數：{max_vision_pages!r}")
+
+        valid_page_nums = {
+            int(p["page"])
+            for p in pages
+            if isinstance(p, dict) and isinstance(p.get("page"), int) and not isinstance(p.get("page"), bool)
+        }
+        pinned_ordered: List[int] = []
+        seen_pinned = set()
+        for pn in (pinned_pages or []):
+            if isinstance(pn, bool) or not isinstance(pn, int):
+                continue
+            if pn in valid_page_nums and pn not in seen_pinned:
+                seen_pinned.add(pn)
+                pinned_ordered.append(pn)
+
+        from src.data.study_note_quality import is_administrative_page
+
+        candidates: List[Dict[str, Any]] = []
+        not_needed: List[int] = []
+        admin_excluded: List[int] = []
+
+        for p in pages:
+            if not isinstance(p, dict) or not isinstance(p.get("page"), int):
+                continue
+            pnum = int(p["page"])
+            signals = list(p.get("visual_signals") or [])
+            priority = int(p.get("visual_priority") or 0)
+            is_pinned = pnum in seen_pinned
+            is_admin = bool(p.get("is_administrative_page")) or is_administrative_page(
+                str(p.get("raw_text") or p.get("text") or ""),
+                page_number=pnum,
+            )
+
+            if is_pinned:
+                reasons = ["user_pinned"] + [s for s in signals if s != "user_pinned"]
+                candidates.append({
+                    "page": pnum,
+                    "reasons": reasons,
+                    "priority": 1000 + priority,
+                    "is_pinned": True,
+                })
+            elif is_admin and "suspected_formula_encoding_loss" not in signals and "complex_vector_diagram" not in signals:
+                # 行政封面／教師與助教聯絡頁降權排除，不擠佔有效程式碼／圖表頁視覺配額
+                admin_excluded.append(pnum)
+                not_needed.append(pnum)
+            elif signals and priority > 0:
+                candidates.append({
+                    "page": pnum,
+                    "reasons": signals,
+                    "priority": priority,
+                    "is_pinned": False,
+                })
+            else:
+                not_needed.append(pnum)
+
+        # 依優先級降冪、同優先級依頁碼升冪排序
+        candidates.sort(key=lambda item: (-item["priority"], item["page"]))
+
+        # 若 pinned 數量超過 max_vision_pages，仍遵守 max_vision_pages 配額，但先排 pinned
+        selected = candidates[:max_vision_pages]
+        skipped = candidates[max_vision_pages:]
+
+        return {
+            "max_vision_pages": max_vision_pages,
+            "pinned_pages": pinned_ordered,
+            "selected_pages": selected,
+            "skipped_budget_pages": skipped,
+            "not_needed_pages": sorted(not_needed),
+            "admin_excluded_pages": sorted(admin_excluded),
+            "candidate_count": len(candidates),
+            "exceeded_budget": len(skipped) > 0,
+        }
+
+    @classmethod
+    def recommend_page_render_profile(cls, page_info: Dict[str, Any]) -> Dict[str, Any]:
+        """依頁面特徵動態決定 PNG 算繪解析度，避免整份教材統一過低或過高。
+
+        - 一般文字投影片：120 DPI / max_dimension 1024 (standard)
+        - 掃描／低文字高圖頁：160 DPI / max_dimension 1400 (scan_enhanced)
+        - 公式／矩陣／密集表格／複雜向量圖：192 DPI / max_dimension 1600 (high_detail_formula_table)
+        """
+        signals = set(str(s) for s in (page_info.get("visual_signals") or []))
+        text = str(page_info.get("raw_text") or page_info.get("text") or "")
+        drawing_cnt = int(page_info.get("drawing_count") or 0)
+        image_cnt = int(page_info.get("image_count") or 0)
+
+        high_detail_signals = {
+            "suspected_formula_encoding_loss",
+            "complex_vector_diagram",
+            "dense_table",
+            "math_formula_dense",
+        }
+        has_math_density = bool(
+            _MATH_CLUE_RE.search(text)
+            and (
+                drawing_cnt >= 15
+                or len(re.findall(r"[=∑∫∏√±≤≥≠∞∂]|矩陣|matrix|表格|table", text, flags=re.IGNORECASE)) >= 3
+            )
+        )
+        has_dense_table = (text.count("|") >= 6) or (text.count("\t") >= 8)
+
+        if (signals & high_detail_signals) or has_math_density or has_dense_table:
+            return {"dpi": 192, "max_dimension": 1600, "profile": "high_detail_formula_table"}
+
+        if (
+            "low_text_image_page" in signals
+            or "scanned_image_page" in signals
+            or (image_cnt > 0 and len(text.strip()) < 120)
+        ):
+            return {"dpi": 160, "max_dimension": 1400, "profile": "scan_enhanced"}
+
+        return {"dpi": 120, "max_dimension": 1024, "profile": "standard"}
+
+    @classmethod
+    def compute_adaptive_vision_budget(
+        cls,
+        pages: Sequence[Dict[str, Any]],
+        *,
+        base_budget: int = 16,
+        hard_cap: int = 36,
+    ) -> Dict[str, Any]:
+        """依教材總頁數、掃描頁比例與公式密度計算可控的視覺頁面預算（有明確硬上限）。"""
+        total_pages = len(pages)
+        if base_budget <= 0 or total_pages <= 0:
+            return {
+                "base_budget": max(0, int(base_budget)),
+                "effective_budget": max(0, int(base_budget)),
+                "hard_cap": hard_cap,
+                "total_pages": total_pages,
+                "scanned_pages": 0,
+                "scanned_ratio": 0.0,
+                "formula_pages": 0,
+                "formula_ratio": 0.0,
+                "reason": "base_budget_zero_or_empty",
+            }
+
+        scanned_pages = 0
+        formula_pages = 0
+        candidate_pages = 0
+        for p in pages:
+            if not isinstance(p, dict):
+                continue
+            signals = set(str(s) for s in (p.get("visual_signals") or []))
+            text = str(p.get("raw_text") or p.get("text") or "")
+            img_cnt = int(p.get("image_count") or 0)
+            prio = int(p.get("visual_priority") or 0)
+            if signals and prio > 0:
+                candidate_pages += 1
+            if (
+                "low_text_image_page" in signals
+                or "scanned_image_page" in signals
+                or (img_cnt > 0 and len(text.strip()) < 120)
+            ):
+                scanned_pages += 1
+            if "suspected_formula_encoding_loss" in signals or "math_formula_dense" in signals:
+                formula_pages += 1
+
+        scanned_ratio = scanned_pages / total_pages
+        formula_ratio = formula_pages / total_pages
+
+        bonus = 0
+        reason = "base_budget_sufficient"
+        if total_pages >= 30 and scanned_ratio >= 0.5:
+            bonus = 12
+            reason = "long_scanned_pdf_expanded"
+        elif total_pages >= 25 and (scanned_ratio >= 0.25 or formula_ratio >= 0.25):
+            bonus = 8
+            reason = "long_visual_or_formula_dense_expanded"
+        elif formula_pages >= 6 or candidate_pages > base_budget:
+            bonus = 4
+            reason = "moderate_visual_overflow_expanded"
+
+        effective = min(hard_cap, total_pages, base_budget + bonus)
+        effective = max(min(base_budget, total_pages), effective)
+        return {
+            "base_budget": base_budget,
+            "effective_budget": effective,
+            "hard_cap": hard_cap,
+            "total_pages": total_pages,
+            "scanned_pages": scanned_pages,
+            "scanned_ratio": round(scanned_ratio, 3),
+            "formula_pages": formula_pages,
+            "formula_ratio": round(formula_ratio, 3),
+            "reason": reason,
+        }
+
+    @classmethod
+    def render_page_png_base64(
+        cls,
+        file_path: str,
+        page_number: int,
+        *,
+        dpi: int = 120,
+        max_dimension: int = 1024,
+    ) -> Dict[str, Any]:
+        """將 PDF 指定真實頁碼（1-based）算繪為 PNG base64 供雲端多模態模型閱讀。
+        失敗時回傳結構化失敗資訊，絕不偽裝成功。
+        """
+        import pymupdf
+
+        if isinstance(page_number, bool) or not isinstance(page_number, int) or page_number < 1:
+            return {
+                "success": False,
+                "page": page_number,
+                "mime_type": None,
+                "base64": "",
+                "width": 0,
+                "height": 0,
+                "byte_size": 0,
+                "error": f"無效的頁碼：{page_number!r}",
+            }
+        if not file_path or not os.path.exists(file_path):
+            return {
+                "success": False,
+                "page": page_number,
+                "mime_type": None,
+                "base64": "",
+                "width": 0,
+                "height": 0,
+                "byte_size": 0,
+                "error": "找不到原始 PDF 檔案，無法執行頁面視覺算繪。",
+            }
+
+        try:
+            doc = pymupdf.open(file_path)
+            try:
+                if page_number > len(doc):
+                    return {
+                        "success": False,
+                        "page": page_number,
+                        "mime_type": None,
+                        "base64": "",
+                        "width": 0,
+                        "height": 0,
+                        "byte_size": 0,
+                        "error": f"頁碼 {page_number} 超出 PDF 總頁數（{len(doc)} 頁）。",
+                    }
+                page = doc[page_number - 1]
+                safe_dpi = max(72, min(220, int(dpi)))
+                safe_max_dim = max(512, min(1800, int(max_dimension)))
+                zoom = max(0.5, min(3.2, float(safe_dpi) / 72.0))
+                longest = max(float(page.rect.width or 1.0), float(page.rect.height or 1.0))
+                if longest * zoom > safe_max_dim:
+                    zoom = safe_max_dim / longest
+                mat = pymupdf.Matrix(zoom, zoom)
+                pix = page.get_pixmap(matrix=mat, alpha=False)
+                png_bytes = pix.tobytes("png")
+                b64 = base64.b64encode(png_bytes).decode("ascii")
+                return {
+                    "success": True,
+                    "page": page_number,
+                    "mime_type": "image/png",
+                    "base64": b64,
+                    "width": int(pix.width),
+                    "height": int(pix.height),
+                    "byte_size": len(png_bytes),
+                    "error": None,
+                }
+            finally:
+                doc.close()
+        except Exception as e:
+            return {
+                "success": False,
+                "page": page_number,
+                "mime_type": None,
+                "base64": "",
+                "width": 0,
+                "height": 0,
+                "byte_size": 0,
+                "error": f"算繪第 {page_number} 頁圖片失敗：{str(e)}",
+            }
+
+    @classmethod
+    def extract_textbook_pdf(
+        cls,
+        file_path: str,
+        *,
+        max_vision_pages: int = 16,
+        pinned_pages: Optional[Sequence[int]] = None,
+    ) -> Dict[str, Any]:
+        """教材專用結構化 PDF 解析引擎（textbook-v2.0）：
+        - 以區塊座標還原單欄／雙欄正確閱讀順序，絕不使用考卷裁切或插入【考題內容】標籤。
+        - 保留每頁 raw_text（完整含原始 PUA）與 clean_text（不靜默刪公式符號），並擷取表格 Markdown。
+        - 收集圖片、大面積圖片比例、向量圖路徑與公式破損訊號，產出 Visual Page Triage 預覽清單。
+        - 向後相容既有 extract_structured_pdf 回傳格式（pages[i] 仍含 page, text, char_count）。
         """
         import pymupdf
 
@@ -275,59 +774,165 @@ class DocumentParserService:
             return {
                 "success": False,
                 "error": "檔案不存在，請確認該檔案是否已被移動或刪除。",
+                "parser_version": TEXTBOOK_PARSER_VERSION,
                 "pages": [],
                 "page_count": 0,
-                "char_count": 0
+                "char_count": 0,
+                "visual_triage": None,
             }
 
         try:
             doc = pymupdf.open(file_path)
-            page_count = len(doc)
+            try:
+                page_count = len(doc)
+                if page_count == 0:
+                    return {
+                        "success": False,
+                        "error": "PDF 檔案為空白文件，無任何頁面內容。",
+                        "parser_version": TEXTBOOK_PARSER_VERSION,
+                        "pages": [],
+                        "page_count": 0,
+                        "char_count": 0,
+                        "visual_triage": None,
+                    }
 
-            if page_count == 0:
-                doc.close()
+                structured_pages: List[Dict[str, Any]] = []
+                total_chars = 0
+
+                for page_idx in range(page_count):
+                    page = doc[page_idx]
+                    pnum = page_idx + 1
+                    page_area = max(1.0, float(page.rect.width or 1.0) * float(page.rect.height or 1.0))
+
+                    raw_text, is_two_column = cls._extract_textbook_page_blocks(page)
+                    pua_info = cls._analyze_text_pua_and_formulas(raw_text)
+                    clean_text = pua_info["clean_text"]
+
+                    try:
+                        drawing_count = len(page.get_drawings() or [])
+                    except Exception:
+                        drawing_count = 0
+
+                    # 僅在頁面具足夠框線繪圖時執行表格偵測（略過僅有投影片外框的頁面，兼顧速度與準確度）
+                    tables = cls._extract_page_tables_markdown(page) if drawing_count >= 12 else []
+
+                    # 圖片與向量圖視覺資訊
+                    images_meta = page.get_images(full=True) or []
+                    image_count = len(images_meta)
+                    max_img_ratio = 0.0
+                    meaningful_image_count = 0
+                    try:
+                        for info in (page.get_image_info(xrefs=True) or []):
+                            bbox = info.get("bbox")
+                            if bbox and len(bbox) == 4:
+                                iw = max(0.0, float(bbox[2]) - float(bbox[0]))
+                                ih = max(0.0, float(bbox[3]) - float(bbox[1]))
+                                ratio = (iw * ih) / page_area
+                                if ratio > max_img_ratio:
+                                    max_img_ratio = ratio
+                                if ratio >= 0.04:
+                                    meaningful_image_count += 1
+                    except Exception:
+                        meaningful_image_count = image_count
+
+                    clean_len = len(clean_text)
+                    compact_len = len(re.sub(r"\s+", "", clean_text))
+                    low_text_image = (compact_len < 150 and image_count >= 1)
+                    large_embedded_image = (meaningful_image_count >= 1 and max_img_ratio >= 0.09)
+                    complex_vector_diagram = (drawing_count >= 25)
+                    suspected_formula_loss = bool(pua_info["suspected_formula_encoding_loss"])
+
+                    visual_signals: List[str] = []
+                    visual_priority = 0
+                    if low_text_image:
+                        visual_signals.append("low_text_image")
+                        visual_priority += 100
+                    if suspected_formula_loss:
+                        visual_signals.append("suspected_formula_encoding_loss")
+                        visual_priority += 85 + min(15, int(pua_info["non_bullet_pua_count"]) + int(pua_info["broken_formula_lines"]) * 3)
+                    if complex_vector_diagram:
+                        visual_signals.append("complex_vector_diagram")
+                        visual_priority += 75
+                    if large_embedded_image and not low_text_image:
+                        visual_signals.append("large_embedded_image")
+                        visual_priority += 60
+                    from src.data.study_note_quality import is_administrative_page
+
+                    is_admin_page = is_administrative_page(raw_text, page_number=pnum)
+                    # 行政封面／教師助教聯絡頁降權排除，避免擠佔有效公式／程式碼／架構圖視覺配額
+                    if is_admin_page and visual_priority > 0 and not suspected_formula_loss and not complex_vector_diagram:
+                        visual_priority = 0
+                    elif pnum == 1 and visual_priority > 0 and not suspected_formula_loss and not complex_vector_diagram:
+                        visual_priority = max(10, visual_priority - 60)
+                    elif visual_priority > 0 and re.search(r"(?:^|\n)\s*[A-D]\)\s+", clean_text) and re.search(r"\bAnswer\s*:", clean_text, re.IGNORECASE):
+                        visual_priority = max(15, visual_priority - 50)
+
+                    # 若有結構化表格，附上清楚標記供下游 AI 與搜尋閱讀（保留 raw_text 不變）
+                    display_text = clean_text
+                    if tables and len(tables) <= 4:
+                        table_blocks = [t["markdown"] for t in tables if t.get("markdown")]
+                        if table_blocks:
+                            display_text = (
+                                f"{clean_text}\n\n[頁內結構化表格]\n" + "\n\n".join(table_blocks)
+                            ).strip()
+
+                    total_chars += len(display_text)
+
+                    structured_pages.append({
+                        "page": pnum,
+                        "text": display_text,
+                        "raw_text": raw_text,
+                        "clean_text": clean_text,
+                        "char_count": len(display_text),
+                        "is_two_column": is_two_column,
+                        "tables": tables,
+                        "table_count": len(tables),
+                        "image_count": image_count,
+                        "meaningful_image_count": meaningful_image_count,
+                        "max_image_area_ratio": round(max_img_ratio, 4),
+                        "drawing_count": drawing_count,
+                        "pua_char_count": pua_info["pua_char_count"],
+                        "non_bullet_pua_count": pua_info["non_bullet_pua_count"],
+                        "broken_formula_lines": pua_info["broken_formula_lines"],
+                        "suspected_formula_encoding_loss": suspected_formula_loss,
+                        "is_administrative_page": is_admin_page,
+                        "visual_signals": visual_signals,
+                        "visual_priority": visual_priority,
+                    })
+
+                visual_triage = cls.triage_visual_pages(
+                    structured_pages,
+                    max_vision_pages=max_vision_pages,
+                    pinned_pages=pinned_pages,
+                )
+
                 return {
-                    "success": False,
-                    "error": "PDF 檔案為空白文件，無任何頁面內容。",
-                    "pages": [],
-                    "page_count": 0,
-                    "char_count": 0
+                    "success": True,
+                    "error": None,
+                    "parser_version": TEXTBOOK_PARSER_VERSION,
+                    "pages": structured_pages,
+                    "page_count": page_count,
+                    "char_count": total_chars,
+                    "visual_triage": visual_triage,
                 }
-
-            structured_pages: List[Dict[str, Any]] = []
-            total_chars = 0
-
-            for page_num in range(page_count):
-                page = doc[page_num]
-                # 複用高精度版面區域解析，依自然閱讀順序排版
-                page_text = cls._parse_page_layout(page, page_num + 1, page_count).strip()
-                page_len = len(page_text)
-                total_chars += page_len
-
-                structured_pages.append({
-                    "page": page_num + 1,
-                    "text": page_text,
-                    "char_count": page_len
-                })
-
-            doc.close()
-
-            return {
-                "success": True,
-                "error": None,
-                "pages": structured_pages,
-                "page_count": page_count,
-                "char_count": total_chars
-            }
+            finally:
+                doc.close()
 
         except Exception as e:
             return {
                 "success": False,
                 "error": f"結構化解析 PDF 教材時發生錯誤：{str(e)}",
+                "parser_version": TEXTBOOK_PARSER_VERSION,
                 "pages": [],
                 "page_count": 0,
-                "char_count": 0
+                "char_count": 0,
+                "visual_triage": None,
             }
+
+    @classmethod
+    def extract_structured_pdf(cls, file_path: str) -> Dict[str, Any]:
+        """教材結構化 PDF 解析入口（向後相容既有鍵值，底層升級為教材專用 textbook-v2.0 引擎）。"""
+        return cls.extract_textbook_pdf(file_path)
 
     @classmethod
     def extract_structured_docx(cls, file_path: str) -> Dict[str, Any]:

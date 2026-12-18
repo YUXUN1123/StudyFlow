@@ -14,10 +14,15 @@ __pycache__/
 # 環境變數與機密資訊
 .env
 *.env.local
+sk-*.txt
+sk-proj-*
+*.pem
+*.key
 
 # 資料庫與本機暫存資料
 *.sqlite3
 *.db
+/data/
 /data/local/
 /data/uploads/
 

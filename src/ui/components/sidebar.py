@@ -1,43 +1,30 @@
 # src/ui/components/sidebar.py
 """
-左側導覽列元件
-支援頁面選取狀態顯示與 RWD 自適應排版。
+左側導覽列元件（純按鈕導覽列，無 Radio 圓圈，支援固定側邊欄與 RWD）。
 """
 import gradio as gr
 from src.config import NAVIGATION_PAGES
 
+
 def create_sidebar():
-    """建立左側導覽選單"""
+    """建立左側導覽選單，回傳 (nav_state, home_logo_btn, nav_buttons_dict)。"""
+    sidebar_pages = [p for p in NAVIGATION_PAGES if p not in ("首頁", "個人設定")]
+    nav_buttons = {}
     with gr.Column(scale=1, min_width=240, elem_classes=["sidebar-panel"]):
-        # 品牌標題區域
-        gr.HTML("""
-        <div class="brand-header" style="margin-bottom: 12px; border: none; padding: 4px 0;">
-            <div class="brand-icon">S</div>
-            <div>
-                <h1 class="brand-title">StudyFlow</h1>
-                <p class="brand-subtitle">AI 學習管理平台</p>
-            </div>
-        </div>
-        """)
-        
-        gr.Markdown("導覽選單", elem_classes=["sidebar-title"])
-        
-        # 使用 Radio 或 Button 群組作為頁面切換控制項
-        nav_menu = gr.Radio(
-            choices=NAVIGATION_PAGES,
-            value="首頁",
-            label="功能選單",
-            show_label=False,
-            interactive=True,
-            elem_classes=["nav-radio"]
+        home_logo_btn = gr.Button(
+            "S  StudyFlow",
+            elem_classes=["brand-home-btn"],
         )
-        
-        # 底部狀態小標示
-        gr.HTML("""
-        <div style="margin-top: 30px; padding: 12px; background: #F8FAFC; border-radius: 8px; border: 1px solid #E2E8F0; font-size: 12px; color: #64748B;">
-            <span style="display:inline-block; width:8px; height:8px; background:#10B981; border-radius:50%; margin-right:6px;"></span>
-            系統狀態：本地執行中 (v0.1.0)
-        </div>
-        """)
-        
-    return nav_menu
+
+        # 隱藏的目前頁面狀態，維持與既有跨頁跳轉 (outputs=[nav_radio]) 的 100% 相容
+        nav_state = gr.Textbox(value="首頁", visible=False)
+
+        with gr.Column(elem_classes=["sf-nav-list"]):
+            for page_name in sidebar_pages:
+                nav_buttons[page_name] = gr.Button(
+                    page_name,
+                    variant="secondary",
+                    elem_classes=["sf-nav-btn"],
+                )
+
+    return nav_state, home_logo_btn, nav_buttons

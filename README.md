@@ -1,3 +1,13 @@
+---
+title: StudyFlow
+emoji: 📚
+colorFrom: blue
+colorTo: slate
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # StudyFlow - AI 個人化學習管理平台
 
 StudyFlow 是一個以「**教師考題分析**」為核心的 AI 個人化學習管理平台。

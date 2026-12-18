@@ -1,0 +1,33 @@
+# 敏感環境變數與憑證（嚴禁打包進映像檔）
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# 本機使用者資料與上傳檔案（嚴禁打包正式／測試資料）
+data/
+data/**
+
+# 虛擬環境與快取
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# 版本控制與編輯器設定
+.git/
+.gitignore
+.vscode/
+.idea/
+
+# 測試檔與暫存輸出
+test_*.py
+*_test.py
+*.log
+*.tmp

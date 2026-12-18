@@ -1,0 +1,18 @@
+{
+  "name": "StudyFlow 個人化學習管理平台",
+  "short_name": "StudyFlow",
+  "description": "AI 個人化讀書規劃、教材整理與跨裝置學習提醒平台",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F8FAFC",
+  "theme_color": "#0F172A",
+  "icons": [
+    {
+      "src": "/manifest-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

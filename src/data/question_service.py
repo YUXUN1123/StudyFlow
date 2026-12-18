@@ -20,19 +20,26 @@ import re
 import json
 from typing import List, Dict, Any, Optional, Tuple
 from src.config import BASE_DIR
+from src.data.exam_service import _ACTIVE_EXAM_DIR
 
 QUESTIONS_STORAGE_FILE = os.path.join(BASE_DIR, "data", "uploads", "exam_questions.json")
 
 class QuestionService:
     """提供考題切割、分類與儲存查詢服務"""
 
+    @staticmethod
+    def _questions_file() -> str:
+        scoped = _ACTIVE_EXAM_DIR.get()
+        return os.path.join(scoped, "exam_questions.json") if scoped else QUESTIONS_STORAGE_FILE
+
     @classmethod
     def _ensure_storage(cls):
         """確保儲存檔案存在"""
-        os.makedirs(os.path.dirname(QUESTIONS_STORAGE_FILE), exist_ok=True)
-        if not os.path.exists(QUESTIONS_STORAGE_FILE):
+        qfile = cls._questions_file()
+        os.makedirs(os.path.dirname(qfile), exist_ok=True)
+        if not os.path.exists(qfile):
             try:
-                with open(QUESTIONS_STORAGE_FILE, "w", encoding="utf-8") as f:
+                with open(qfile, "w", encoding="utf-8") as f:
                     json.dump({}, f, ensure_ascii=False, indent=2)
             except Exception as e:
                 print(f"[QuestionService] 初始化題目儲存檔失敗: {e}")
@@ -42,7 +49,7 @@ class QuestionService:
         """讀取所有已切割的考卷題目資料，格式：{exam_id: [question_dict, ...]}"""
         cls._ensure_storage()
         try:
-            with open(QUESTIONS_STORAGE_FILE, "r", encoding="utf-8") as f:
+            with open(cls._questions_file(), "r", encoding="utf-8") as f:
                 return json.load(f)
         except Exception as e:
             print(f"[QuestionService] 讀取題目失敗: {e}")
@@ -53,7 +60,7 @@ class QuestionService:
         """寫入儲存所有考卷的題目資料"""
         cls._ensure_storage()
         try:
-            with open(QUESTIONS_STORAGE_FILE, "w", encoding="utf-8") as f:
+            with open(cls._questions_file(), "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, indent=2)
         except Exception as e:
             print(f"[QuestionService] 儲存題目失敗: {e}")
