@@ -2165,6 +2165,20 @@ def render_chapter_review_panel(
                     rev_doc_export_file = gr.File(label="下載個人化複習講義（PDF / 可列印 HTML）", interactive=False, visible=False)
                     rev_doc_preview_html = gr.HTML(value="")
 
+                with gr.Accordion("建立快速複習卡（從核心觀念、公式與易混淆觀念）", open=False):
+                    cr_fc_candidates_state = gr.State(value=[])
+                    with gr.Row():
+                        cr_fc_extract_btn = gr.Button("一鍵萃取複習卡草稿（可預覽與編輯）", variant="secondary", scale=2)
+                        cr_fc_save_btn = gr.Button("確認保存至快速複習卡", variant="primary", scale=2)
+                    cr_fc_status_html = gr.HTML(value="")
+                    cr_fc_preview_df = gr.Dataframe(
+                        headers=["問題", "答案", "來源（含教材與頁碼）"],
+                        datatype=["str", "str", "str"],
+                        interactive=True,
+                        visible=False,
+                        label="複習卡草稿預覽（可直接點擊儲存格編輯問題與答案後再保存）",
+                    )
+
                 # ===== 3. 頁內複習練習區 =====
                 with gr.Column(elem_classes=["sf-review-practice-box"]) as practice_section:
                     gr.HTML(
@@ -2705,6 +2719,83 @@ def render_chapter_review_panel(
             fn=_scoped_export_pdf,
             inputs=[scope_dd, review_list_dd, local_ident_state],
             outputs=[rev_doc_status_html, rev_doc_export_file],
+            trigger_mode="once",
+        )
+
+        # ===== ChapterReview 一鍵建立快速複習卡（預覽、編輯後保存） =====
+        def _scoped_extract_flashcards(sc, rid, ident):
+            from src.data.flashcard_service import FlashcardService
+            from src.data.user_storage_context import user_storage_scopes
+
+            scoped = _try_bind_scoped_ctrl(ident)
+            if scoped is None:
+                return [], _render_notice_html("請先登入或重新整理頁面後再建立複習卡。", "warning"), gr.update(visible=False, value=[])
+            if not rid:
+                return [], _render_notice_html("請先產生或選擇一份章節複習報告。", "warning"), gr.update(visible=False, value=[])
+            try:
+                with user_storage_scopes(ident, base_data_dir=ctrl._base_data_dir):
+                    ws_id = None if (not sc or sc == SCOPE_GLOBAL_VAL) else sc
+                    bundle = scoped.service.get_review(
+                        rid,
+                        owner_user_id=scoped.owner_user_id,
+                        workspace_id=ws_id,
+                    )
+                cands = FlashcardService.extract_candidates_from_chapter_review(bundle)
+                if not cands:
+                    return [], _render_notice_html("此章節複習報告目前沒有可萃取的核心觀念、公式或易混淆觀念。", "warning"), gr.update(visible=False, value=[])
+                rows = [[c["question"], c["answer"], c["source_label"]] for c in cands]
+                return (
+                    cands,
+                    _render_notice_html(f"已萃取 {len(cands)} 張複習卡草稿，您可直接於下方表格編輯問題與答案，確認後點擊「確認保存至快速複習卡」。", "info"),
+                    gr.update(visible=True, value=rows),
+                )
+            except Exception as exc:
+                return [], _render_notice_html(f"萃取複習卡草稿失敗：{_sanitize_ui_error(exc)}", "error"), gr.update(visible=False, value=[])
+
+        def _scoped_save_flashcards(rid, orig_cands, edited_df, ident):
+            from src.data.flashcard_service import FlashcardService
+
+            if not isinstance(ident, dict) or not ident:
+                return _render_notice_html("請先登入或重新整理頁面後再保存複習卡。", "warning")
+            if not orig_cands:
+                return _render_notice_html("請先點擊「一鍵萃取複習卡草稿」後再保存。", "warning")
+
+            # 將使用者可能修改過的表格內容合併回候選清單，保留 dedup_key 與教材頁碼來源
+            rows = edited_df.values.tolist() if hasattr(edited_df, "values") else (edited_df if isinstance(edited_df, list) else [])
+            merged: List[Dict[str, Any]] = []
+            for idx, orig in enumerate(orig_cands):
+                item = copy.deepcopy(orig)
+                if idx < len(rows) and isinstance(rows[idx], (list, tuple)) and len(rows[idx]) >= 2:
+                    q_txt = str(rows[idx][0] or "").strip()
+                    a_txt = str(rows[idx][1] or "").strip()
+                    if not q_txt or not a_txt:
+                        continue
+                    item["question"] = q_txt
+                    item["answer"] = a_txt
+                merged.append(item)
+
+            res = FlashcardService.save_chapter_review_cards(
+                ident,
+                str(rid or "review"),
+                merged,
+                base_data_dir=ctrl._base_data_dir,
+            )
+            if not res.get("success"):
+                return _render_notice_html(str(res.get("error") or "保存複習卡失敗"), "error")
+            prot = int(res.get("protected_user_modified_count") or 0)
+            msg = f"已成功保存 {res['added_count']} 張複習卡至「快速複習卡」" + (f"（已保護 {prot} 張手動編輯卡片不被覆蓋）" if prot else "") + "。"
+            return _render_notice_html(msg, "success")
+
+        cr_fc_extract_btn.click(
+            fn=_scoped_extract_flashcards,
+            inputs=[scope_dd, review_list_dd, local_ident_state],
+            outputs=[cr_fc_candidates_state, cr_fc_status_html, cr_fc_preview_df],
+            trigger_mode="once",
+        )
+        cr_fc_save_btn.click(
+            fn=_scoped_save_flashcards,
+            inputs=[review_list_dd, cr_fc_candidates_state, cr_fc_preview_df, local_ident_state],
+            outputs=[cr_fc_status_html],
             trigger_mode="once",
         )
 

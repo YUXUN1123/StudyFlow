@@ -1342,9 +1342,11 @@ class AIQuestionGeneratorService:
         q_type = str(raw_q.get("question_type") or "").strip()
         default_fmt = {
             "選擇題": "mcq_option",
+            "多選題": "multi_select",
             "是非題": "boolean",
             "計算題": "numeric",
             "簡答題": "text",
+            "申論題": "essay",
         }.get(q_type, "text")
 
         # 補齊 citations 的真實標題與 section_info（若存在於 chunk_lookup）
@@ -1384,6 +1386,23 @@ class AIQuestionGeneratorService:
         raw_tol = raw_q.get("numeric_tolerance")
         tol_val = float(raw_tol) if is_finite_number(raw_tol) and float(raw_tol) >= 0 else None
 
+        raw_rubric = raw_q.get("grading_rubric") if isinstance(raw_q.get("grading_rubric"), dict) else {}
+        if q_type == "申論題":
+            rubric_copy = copy.deepcopy(raw_rubric)
+            if not rubric_copy.get("criteria"):
+                rubric_copy["criteria"] = [
+                    {"name": "核心觀念正確性", "max_score": 30.0, "description": "核心定義、理論與知識點是否正確無誤"},
+                    {"name": "論述完整性", "max_score": 25.0, "description": "是否完整回應題目要求與各面向"},
+                    {"name": "邏輯與推理", "max_score": 25.0, "description": "推論脈絡是否清晰、論據與結論是否連貫"},
+                    {"name": "關鍵概念涵蓋程度", "max_score": 20.0, "description": "是否涵蓋評分規準所列關鍵概念與舉例"},
+                ]
+            rubric_copy.setdefault("max_score", 100.0)
+            rubric_copy.setdefault("passing_score", 60.0)
+            rubric_copy.setdefault("answer_requirements", "請分點或分段完整闡述核心觀念、推論過程與具體例證。")
+            built_rubric = build_grading_rubric(rubric_copy)
+        else:
+            built_rubric = build_grading_rubric(raw_rubric)
+
         q_obj = build_ai_practice_question({
             "ai_question_id": ai_qid,
             "set_id": set_id,
@@ -1402,9 +1421,7 @@ class AIQuestionGeneratorService:
             "numeric_tolerance": tol_val,
             "solution_steps": [str(s).strip() for s in (raw_q.get("solution_steps") or []) if str(s).strip()],
             "explanation": str(raw_q.get("explanation") or "").strip(),
-            "grading_rubric": build_grading_rubric(
-                raw_q.get("grading_rubric") if isinstance(raw_q.get("grading_rubric"), dict) else {}
-            ),
+            "grading_rubric": built_rubric,
             "concepts": [str(c).strip() for c in (raw_q.get("concepts") or []) if str(c).strip()],
             "material_citations": norm_cits,
             "generation_version": GENERATION_VERSION,

@@ -2686,6 +2686,7 @@ class ConversationService:
         chapter_id: Optional[str] = None,
         concept_ids: Optional[List[str]] = None,
         taxonomy_context: Optional[Dict[str, Any]] = None,
+        enable_web_search: bool = False,
     ) -> Callable[[Dict[str, Any], Dict[str, Any]], Dict[str, Any]]:
         """封裝呼叫既有 QAService.answer_question() 之 handler（確保金鑰零落盤、例外遮罩與供應商中立欄位轉譯）"""
         is_personal_req = str(ai_source or "").strip().lower() == "personal"
@@ -2731,6 +2732,8 @@ class ConversationService:
                 call_kwargs["taxonomy_context"] = dict(taxonomy_context)
             if self._taxonomy_service is not None:
                 call_kwargs["taxonomy_service"] = self._taxonomy_service
+            if enable_web_search:
+                call_kwargs["enable_web_search"] = True
 
             try:
                 qa_res = qa_service_obj.answer_question(**call_kwargs)
@@ -2841,6 +2844,7 @@ class ConversationService:
         chapter_id: Optional[str] = None,
         concept_ids: Optional[List[str]] = None,
         taxonomy_context: Optional[Dict[str, Any]] = None,
+        enable_web_search: bool = False,
     ) -> Dict[str, Any]:
         """針對新的主要問題建立獨立對話並透過既有 QAService 取得 AI 教學回覆
 
@@ -2907,6 +2911,7 @@ class ConversationService:
             chapter_id=chapter_id,
             concept_ids=concept_ids,
             taxonomy_context=taxonomy_context,
+            enable_web_search=enable_web_search,
         )
 
         if pre_cid:
@@ -3017,6 +3022,7 @@ class ConversationService:
         chapter_id: Optional[str] = None,
         concept_ids: Optional[List[str]] = None,
         taxonomy_context: Optional[Dict[str, Any]] = None,
+        enable_web_search: bool = False,
     ) -> Dict[str, Any]:
         """於指定既有對話中延續追問（僅取本對話有效歷史傳入 QAService，支援同 request_id 安全重試）
 
@@ -3092,6 +3098,7 @@ class ConversationService:
             chapter_id=chapter_id,
             concept_ids=concept_ids,
             taxonomy_context=taxonomy_context,
+            enable_web_search=enable_web_search,
         )
 
         res = self.continue_conversation(

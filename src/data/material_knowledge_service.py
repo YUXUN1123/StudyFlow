@@ -20,7 +20,10 @@ import json
 import logging
 import re
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+MKP_UNIT_MAX_WORKERS = 3
 
 from src.data.chapter_review_quality import (
     _split_two_column_bleed_line,
@@ -166,6 +169,7 @@ class MaterialKnowledgeService:
         self._prompt_version = prompt_version
         self._ocr_engine = ocr_engine
         self._lock = threading.RLock()
+        self._usage_lock = threading.Lock()
         self._tls_usage = threading.local()
 
     @property
@@ -861,10 +865,12 @@ class MaterialKnowledgeService:
     # ==================== 雲端 AI 三階段深度理解引擎 ====================
 
     def _reset_run_usage_log(self) -> None:
-        self._tls_usage.records = []
+        with self._usage_lock:
+            self._tls_usage.records = []
 
     def _summarize_run_usage(self) -> Dict[str, Any]:
-        recs = list(getattr(self._tls_usage, "records", None) or [])
+        with self._usage_lock:
+            recs = list(getattr(self._tls_usage, "records", None) or [])
         in_tok = sum(int(r.get("prompt_token_count") or 0) for r in recs)
         out_tok = sum(int(r.get("candidates_token_count") or 0) for r in recs)
         th_tok = sum(int(r.get("thoughts_token_count") or 0) for r in recs)
@@ -915,9 +921,10 @@ class MaterialKnowledgeService:
         if isinstance(usage, dict):
             entry = dict(usage)
             entry["estimated_cost_usd"] = LLMClient.estimate_usage_cost_usd(usage)
-            if not hasattr(self._tls_usage, "records") or self._tls_usage.records is None:
-                self._tls_usage.records = []
-            self._tls_usage.records.append(entry)
+            with self._usage_lock:
+                if not hasattr(self._tls_usage, "records") or self._tls_usage.records is None:
+                    self._tls_usage.records = []
+                self._tls_usage.records.append(entry)
         return parsed
 
     def _build_blueprint_prompt(
@@ -1899,7 +1906,8 @@ class MaterialKnowledgeService:
         )
         chapter_bp_ctx = "\n".join(bp_outline_lines)
 
-        # Stage B: 逐單元深度理解（獨立容錯，絕不整份作廢）
+        # Stage B: 逐單元深度理解（受控併發 max_workers=3、嚴格保持原始單元順序、單單元獨立容錯）
+        unit_tasks: List[Tuple[int, Dict[str, Any], List[Dict[str, Any]], str, List[int]]] = []
         for idx, uplan in enumerate(planned_units):
             u_sources = [unit_by_uid[sid] for sid in uplan["source_unit_ids"] if sid in unit_by_uid]
             if not u_sources:
@@ -1908,24 +1916,26 @@ class MaterialKnowledgeService:
             next_t = planned_units[idx + 1]["title"] if idx + 1 < len(planned_units) else "（本章結尾）"
             neighbor_ctx = f"前一單元：{prev_t} → 本單元：{uplan['title']} → 下一單元：{next_t}"
             covered_p = sorted({int(u["page"]) for u in u_sources if isinstance(u.get("page"), int)})
-            prior_digest_parts = []
-            if all_concepts:
-                prior_digest_parts.append(
-                    "已建立概念：" + "、".join(c["name"] for c in all_concepts[-12:] if c.get("name"))
-                )
-            if all_formulas:
-                prior_digest_parts.append(
-                    "已建立公式：" + "、".join(f"{f['name']} ({f['formula_plain'][:30]})" for f in all_formulas[-8:] if f.get("name"))
-                )
-            prior_digest = "\n".join(prior_digest_parts)
+            unit_tasks.append((idx, uplan, u_sources, neighbor_ctx, covered_p))
 
+        with self._usage_lock:
+            if not hasattr(self._tls_usage, "records") or self._tls_usage.records is None:
+                self._tls_usage.records = []
+            shared_run_usage_records = self._tls_usage.records
+
+        def _execute_unit_worker(
+            task: Tuple[int, Dict[str, Any], List[Dict[str, Any]], str, List[int]]
+        ) -> Tuple[int, bool, Any, Tuple[int, Dict[str, Any], List[Dict[str, Any]], str, List[int]]]:
+            t_idx, t_uplan, t_sources, t_neighbor, _t_covered = task
+            # 綁定本次執行的共用 usage list（受 self._usage_lock 保護），不影響其他併發使用者
+            self._tls_usage.records = shared_run_usage_records
             try:
                 u_out = self._execute_single_unit(
                     subject_name=subject_name,
-                    unit_plan=uplan,
-                    unit_sources=u_sources,
+                    unit_plan=t_uplan,
+                    unit_sources=t_sources,
                     glossary=glossary,
-                    neighbor_context=neighbor_ctx,
+                    neighbor_context=t_neighbor,
                     rendered_images=rendered_images,
                     vis_summary=vis_summary,
                     provider=provider,
@@ -1934,8 +1944,27 @@ class MaterialKnowledgeService:
                     capability=capability,
                     unit_source_map=unit_source_map,
                     chapter_blueprint_context=chapter_bp_ctx,
-                    prior_units_digest=prior_digest,
+                    prior_units_digest="",
                 )
+                return (t_idx, True, u_out, task)
+            except Exception as e:
+                err_clean = LLMClient.sanitize_error_message(
+                    e, secret_key=api_key, default_message="單元深度理解失敗"
+                )
+                return (t_idx, False, err_clean, task)
+
+        worker_count = min(MKP_UNIT_MAX_WORKERS, max(1, len(unit_tasks)))
+        if worker_count <= 1:
+            ordered_results = [_execute_unit_worker(t) for t in unit_tasks]
+        else:
+            with ThreadPoolExecutor(max_workers=worker_count) as pool:
+                ordered_results = list(pool.map(_execute_unit_worker, unit_tasks))
+
+        # 嚴格依原始 planned_units 順序組裝結果，絕不依完成時間亂序
+        for _t_idx, ok_flag, payload, task in ordered_results:
+            _, uplan, u_sources, _, covered_p = task
+            if ok_flag:
+                u_out = payload
                 knowledge_units.append(u_out["unit"])
                 all_concepts.extend(u_out["concepts"])
                 all_formulas.extend(u_out["formulas"])
@@ -1949,10 +1978,8 @@ class MaterialKnowledgeService:
                     "error": None,
                     "covered_pages": covered_p,
                 })
-            except Exception as e:
-                err_clean = LLMClient.sanitize_error_message(
-                    e, secret_key=api_key, default_message="單元深度理解失敗"
-                )
+            else:
+                err_clean = str(payload)
                 unit_exec_status.append({
                     "unit_id": uplan["unit_id"],
                     "title": uplan["title"],

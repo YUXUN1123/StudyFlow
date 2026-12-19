@@ -11,6 +11,7 @@
 2. 保留原本 Gemini 環境變數讀取方式與既有 LLMClient.generate() 呼叫相容性。
 """
 
+import logging
 import os
 import re
 import json
@@ -18,7 +19,9 @@ import threading
 import time
 import urllib.request
 import urllib.error
-from typing import Dict, Any, List, Optional, Type
+from typing import Dict, Any, List, Optional, Tuple, Type
+
+logger = logging.getLogger(__name__)
 
 
 _SAFE_MODEL_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$")
@@ -27,6 +30,7 @@ _RETRYABLE_HTTP_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 _ALLOWED_IMAGE_MIME_TYPES = frozenset({"image/png", "image/jpeg", "image/webp"})
 DEFAULT_MAX_RETRIES = 2
 DEFAULT_RETRY_BACKOFF_BASE = 0.5
+MAX_RETRY_TOTAL_WAIT_SECONDS = 12.0
 
 _USAGE_TLS = threading.local()
 
@@ -299,9 +303,10 @@ class BaseLLMProvider:
         retry_backoff_base: float = DEFAULT_RETRY_BACKOFF_BASE,
     ) -> Dict[str, Any]:
         """統一執行 JSON POST 請求並處理錯誤分類，針對 429/500/502/503/504 執行有限次退避重試。"""
-        safe_retries = max(0, min(3, int(max_retries)))
+        safe_retries = max(0, min(5, int(max_retries)))
         safe_backoff = max(0.0, min(5.0, float(retry_backoff_base)))
         encoded = json.dumps(payload).encode("utf-8")
+        total_waited = 0.0
 
         for attempt in range(safe_retries + 1):
             req = urllib.request.Request(
@@ -321,11 +326,22 @@ class BaseLLMProvider:
                         hdrs = getattr(e, "headers", None)
                         retry_after = hdrs.get("Retry-After") if hdrs else None
                         if retry_after is not None:
-                            delay = min(5.0, max(0.0, float(retry_after)))
+                            delay = min(8.0, max(0.0, float(retry_after)))
                     except Exception:
                         pass
+                    remaining_budget = max(0.0, MAX_RETRY_TOTAL_WAIT_SECONDS - total_waited)
+                    delay = min(delay, remaining_budget)
+                    logger.warning(
+                        "[LLMClient] provider=%s http_status=%s transient error; retry %d/%d after %.2fs",
+                        cls.PROVIDER_NAME,
+                        status_code,
+                        attempt + 1,
+                        safe_retries,
+                        delay,
+                    )
                     if delay > 0:
                         time.sleep(delay)
+                        total_waited += delay
                     continue
                 raise RuntimeError(cls._classify_http_error(status_code)) from None
             except urllib.error.URLError:
@@ -451,10 +467,11 @@ class GeminiProvider(BaseLLMProvider):
             max_retries=max_retries,
             retry_backoff_base=retry_backoff_base,
         )
-        _set_last_usage(_extract_usage_metadata(cls.PROVIDER_NAME, target_model, data))
         candidates = data.get("candidates") or []
         if not candidates:
+            _set_last_usage(_extract_usage_metadata(cls.PROVIDER_NAME, target_model, data))
             raise RuntimeError("gemini 回傳空白候選結果（可能觸發安全過濾或額度限制）")
+        finish_reason = str(candidates[0].get("finishReason") or "").strip()
         resp_parts = ((candidates[0].get("content") or {}).get("parts")) or []
         text_chunks = [
             str(p.get("text") or "")
@@ -463,9 +480,16 @@ class GeminiProvider(BaseLLMProvider):
         ]
         if not text_chunks:
             text_chunks = [str(p.get("text") or "") for p in resp_parts if isinstance(p, dict) and p.get("text")]
+        usage_meta = _extract_usage_metadata(cls.PROVIDER_NAME, target_model, data)
+        usage_meta["finish_reason"] = finish_reason
         if not text_chunks:
+            usage_meta["response_char_len"] = 0
+            _set_last_usage(usage_meta)
             raise RuntimeError("gemini 回應未包含有效文字內容")
-        return "\n".join(text_chunks).strip()
+        joined = "\n".join(text_chunks).strip()
+        usage_meta["response_char_len"] = len(joined)
+        _set_last_usage(usage_meta)
+        return joined
 
 
 class OpenAIProvider(BaseLLMProvider):
@@ -664,6 +688,7 @@ class LLMClient:
         )
         text = re.sub(r"\bsk-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{6,}", "[REDACTED]", text)
         text = re.sub(r"\bAIza[0-9A-Za-z_-]{10,}", "[REDACTED]", text)
+        text = re.sub(r"\bAQ\.[A-Za-z0-9._-]{12,}", "[REDACTED]", text)
 
         if max_len is not None and max_len > 0:
             text = text[:max_len]
@@ -683,6 +708,24 @@ class LLMClient:
                 or os.environ.get("GOOGLE_API_KEY", "").strip()
             )
         return ""
+
+    @classmethod
+    def get_fallback_api_keys(cls, provider: str = "gemini") -> List[str]:
+        """從後端環境變數安全讀取備援 API Key 清單（去重且不等於主 Key；絕不回傳前端或寫入日誌）。"""
+        prov = (provider or "").strip().lower()
+        primary = cls.get_api_key(provider=prov)
+        candidates: List[str] = []
+        if prov == "gemini":
+            fb = os.environ.get("GEMINI_API_KEY_FALLBACK", "").strip()
+            if fb:
+                candidates.append(fb)
+        out: List[str] = []
+        seen = {primary} if primary else set()
+        for k in candidates:
+            if k and k not in seen:
+                seen.add(k)
+                out.append(k)
+        return out
 
     @classmethod
     def is_configured(cls, provider: str = "gemini") -> bool:
@@ -786,6 +829,15 @@ class LLMClient:
             "has_key": has_key,
         }
 
+    @staticmethod
+    def _repair_common_json_glitches(text: str) -> str:
+        """安全修復 LLM 常見可逆 JSON 語法瑕疵（無效反斜線如 LaTeX \\sum、物件／陣列尾隨逗號），絕不補造內容。"""
+        # 1. 修復無效反斜線跳脫（保留合法 JSON 跳脫 \" \\ \/ \b \f \n \r \t \uXXXX）
+        repaired = re.sub(r'\\(?!["\\/bfnrtu])', r'\\\\', text)
+        # 2. 移除 } 或 ] 前的尾隨逗號
+        repaired = re.sub(r',\s*([}\]])', r'\1', repaired)
+        return repaired
+
     @classmethod
     def parse_json_response(
         cls,
@@ -793,7 +845,7 @@ class LLMClient:
         *,
         expected_type: Optional[Type[Any]] = None,
     ) -> Any:
-        """安全解析 LLM 回應中的結構化 JSON（支援剝除 markdown 程式碼圍欄、前後敘述容錯與拒絕 NaN/Infinity）"""
+        """安全解析 LLM 回應中的結構化 JSON（支援剝除 markdown 程式碼圍欄、前後敘述容錯、無效反斜線與尾隨逗號修復，並拒絕 NaN/Infinity）"""
         if not isinstance(raw_text, str) or not raw_text.strip():
             raise LLMJsonParseError("LLM 回應為空，無法解析為 JSON")
 
@@ -804,36 +856,54 @@ class LLMClient:
         if fence_match:
             candidates.insert(0, fence_match.group(1).strip())
 
-        decoder = json.JSONDecoder(parse_constant=_reject_non_finite_json_constant)
+        decoder = json.JSONDecoder(strict=False, parse_constant=_reject_non_finite_json_constant)
         parsed: Any = None
         parsed_ok = False
+        last_decode_err: Optional[json.JSONDecodeError] = None
 
-        for text in candidates:
-            if not text:
+        for raw_cand in candidates:
+            if not raw_cand:
                 continue
-            try:
-                parsed = json.loads(text, parse_constant=_reject_non_finite_json_constant)
-                parsed_ok = True
-                break
-            except LLMJsonParseError:
-                raise
-            except json.JSONDecodeError:
-                pass
-
-            # 容錯：嘗試從第一個 '{' 或 '[' 位置以 raw_decode 萃取最外層合法 JSON 物件／陣列
-            start_indices = [idx for idx in (text.find("{"), text.find("[")) if idx >= 0]
-            if start_indices:
-                first_idx = min(start_indices)
+            variants = [raw_cand]
+            repaired = cls._repair_common_json_glitches(raw_cand)
+            if repaired != raw_cand:
+                variants.append(repaired)
+            for text in variants:
                 try:
-                    parsed, _ = decoder.raw_decode(text, first_idx)
+                    parsed = json.loads(text, strict=False, parse_constant=_reject_non_finite_json_constant)
                     parsed_ok = True
                     break
                 except LLMJsonParseError:
                     raise
-                except json.JSONDecodeError:
-                    continue
+                except json.JSONDecodeError as je:
+                    last_decode_err = je
+
+                # 容錯：嘗試從第一個 '{' 或 '[' 位置以 raw_decode 萃取最外層合法 JSON 物件／陣列
+                start_indices = [idx for idx in (text.find("{"), text.find("[")) if idx >= 0]
+                if start_indices:
+                    first_idx = min(start_indices)
+                    try:
+                        parsed, _ = decoder.raw_decode(text, first_idx)
+                        parsed_ok = True
+                        break
+                    except LLMJsonParseError:
+                        raise
+                    except json.JSONDecodeError as je:
+                        last_decode_err = je
+                        continue
+            if parsed_ok:
+                break
 
         if not parsed_ok:
+            if last_decode_err is not None:
+                logger.warning(
+                    "[LLMClient] JSONDecodeError: %s at pos=%s (line=%s col=%s, raw_len=%d)",
+                    last_decode_err.msg,
+                    last_decode_err.pos,
+                    last_decode_err.lineno,
+                    last_decode_err.colno,
+                    len(cleaned),
+                )
             raise LLMJsonParseError("無法從 LLM 回應中解析合法的 JSON 結構")
 
         if expected_type is not None and not isinstance(parsed, expected_type):
@@ -1198,7 +1268,192 @@ class LLMClient:
         if retry_backoff_base != DEFAULT_RETRY_BACKOFF_BASE:
             call_kwargs["retry_backoff_base"] = retry_backoff_base
 
-        return provider_cls.generate(**call_kwargs)
+        return cls._generate_with_fallback(
+            provider_cls=provider_cls,
+            resolved_model=resolved_model,
+            resolved_key=resolved_key,
+            is_personal_call=is_personal_call,
+            call_kwargs=call_kwargs,
+        )
+
+    @staticmethod
+    def _is_transient_error(exc: Exception) -> bool:
+        """判斷例外是否屬於適合切換備援模型的暫時性服務／限流錯誤（不對 400/401/403/404 切換）。"""
+        msg = str(exc or "").lower()
+        non_retryable_cues = ("401", "403", "400", "404", "金鑰無效", "權限不足", "請求參數錯誤", "找不到模型")
+        if any(c in msg for c in non_retryable_cues):
+            return False
+        transient_cues = ("503", "429", "502", "504", "500", "暫時無法服務", "請求過於頻繁", "服務異常", "逾時")
+        return any(c in msg for c in transient_cues)
+
+    @classmethod
+    def get_fallback_targets(
+        cls,
+        primary_provider: str,
+        primary_model: str,
+        *,
+        is_personal_call: bool = False,
+    ) -> List[Tuple[str, str]]:
+        """解析已設定且具備有效 API Key 的備援 (provider, model) 清單（絕不假設未設定之供應商可用）。"""
+        if is_personal_call:
+            return []
+        targets: List[Tuple[str, str]] = []
+        seen = {(primary_provider, primary_model)}
+
+        raw_env = str(os.getenv("STUDYFLOW_PLATFORM_FALLBACK_MODELS") or "").strip()
+        if raw_env:
+            for item in raw_env.split(","):
+                tok = item.strip()
+                if not tok:
+                    continue
+                if ":" in tok:
+                    p_name, m_name = tok.split(":", 1)
+                    p_name = p_name.strip().lower()
+                    m_name = m_name.strip()
+                else:
+                    p_name = primary_provider
+                    m_name = tok
+                if p_name not in cls.PROVIDERS or not m_name:
+                    continue
+                try:
+                    valid_m = validate_model_name(m_name)
+                except ValueError:
+                    continue
+                if (p_name, valid_m) in seen:
+                    continue
+                if not cls.get_api_key(provider=p_name):
+                    continue
+                seen.add((p_name, valid_m))
+                targets.append((p_name, valid_m))
+            return targets
+
+        # 未顯式設定環境變數時，僅檢查同一已設定供應商之其他可用模型
+        prov_cls = cls.PROVIDERS.get(primary_provider)
+        if prov_cls is not None and cls.get_api_key(provider=primary_provider):
+            for cand_model in getattr(prov_cls, "AVAILABLE_MODELS", []):
+                if (primary_provider, cand_model) not in seen:
+                    seen.add((primary_provider, cand_model))
+                    targets.append((primary_provider, cand_model))
+        return targets
+
+    @classmethod
+    def _generate_with_fallback(
+        cls,
+        *,
+        provider_cls: Type[BaseLLMProvider],
+        resolved_model: str,
+        resolved_key: str,
+        is_personal_call: bool,
+        call_kwargs: Dict[str, Any],
+    ) -> str:
+        try:
+            return provider_cls.generate(**call_kwargs)
+        except Exception as primary_exc:
+            if not cls._is_transient_error(primary_exc):
+                raise
+
+            last_exc: Exception = primary_exc
+            tried_labels: List[str] = []
+
+            # 1. 先嘗試同一模型的備援 API Key（僅平台模式，且不對非暫時性錯誤切換）
+            if not is_personal_call:
+                fallback_keys = cls.get_fallback_api_keys(provider_cls.PROVIDER_NAME)
+                for idx, fb_key in enumerate(fallback_keys, 1):
+                    key_slot = f"fallback_{idx}"
+                    tried_labels.append(f"{provider_cls.PROVIDER_NAME}/{resolved_model}[{key_slot}]")
+                    logger.warning(
+                        "[LLMClient] key_slot=primary provider=%s model=%s failed transiently; switching to key_slot=%s",
+                        provider_cls.PROVIDER_NAME,
+                        resolved_model,
+                        key_slot,
+                    )
+                    fb_key_kwargs = dict(call_kwargs)
+                    fb_key_kwargs["api_key"] = fb_key
+                    try:
+                        out = provider_cls.generate(**fb_key_kwargs)
+                        logger.info(
+                            "[LLMClient] key_slot=%s provider=%s model=%s succeeded after primary key failure",
+                            key_slot,
+                            provider_cls.PROVIDER_NAME,
+                            resolved_model,
+                        )
+                        return out
+                    except Exception as fb_key_exc:
+                        last_exc = fb_key_exc
+                        safe_fb_key_err = cls.sanitize_error_message(
+                            cls.sanitize_error_message(fb_key_exc, secret_key=fb_key),
+                            secret_key=resolved_key,
+                        )
+                        logger.warning(
+                            "[LLMClient] key_slot=%s provider=%s model=%s failed (%s)",
+                            key_slot,
+                            provider_cls.PROVIDER_NAME,
+                            resolved_model,
+                            safe_fb_key_err,
+                        )
+                        if not cls._is_transient_error(fb_key_exc):
+                            break
+
+            # 2. 備援 Key 仍失敗（或未設定）時，再進入既有模型備援機制
+            fallbacks = cls.get_fallback_targets(
+                provider_cls.PROVIDER_NAME,
+                resolved_model,
+                is_personal_call=is_personal_call,
+            )
+            if not fallbacks:
+                safe_primary = cls.sanitize_error_message(last_exc, secret_key=resolved_key)
+                logger.warning(
+                    "[LLMClient] primary %s/%s failed transiently (%s); no configured fallback available",
+                    provider_cls.PROVIDER_NAME,
+                    resolved_model,
+                    safe_primary,
+                )
+                if tried_labels:
+                    raise RuntimeError(
+                        f"主要金鑰 {provider_cls.PROVIDER_NAME}/{resolved_model} 與備援（{', '.join(tried_labels)}）皆暫時無法完成：{safe_primary}"
+                    ) from None
+                raise
+
+            for fb_provider, fb_model in fallbacks:
+                fb_cls = cls.get_provider(fb_provider)
+                fb_key = cls.get_api_key(provider=fb_provider)
+                if not fb_key:
+                    continue
+                tried_labels.append(f"{fb_provider}/{fb_model}")
+                logger.warning(
+                    "[LLMClient] primary %s/%s failed transiently; switching to fallback %s/%s",
+                    provider_cls.PROVIDER_NAME,
+                    resolved_model,
+                    fb_provider,
+                    fb_model,
+                )
+                fb_kwargs = dict(call_kwargs)
+                fb_kwargs["api_key"] = fb_key
+                fb_kwargs["model"] = fb_model
+                try:
+                    out = fb_cls.generate(**fb_kwargs)
+                    logger.info(
+                        "[LLMClient] fallback %s/%s succeeded after primary %s/%s failure",
+                        fb_provider,
+                        fb_model,
+                        provider_cls.PROVIDER_NAME,
+                        resolved_model,
+                    )
+                    return out
+                except Exception as fb_exc:
+                    last_exc = fb_exc
+                    safe_fb = cls.sanitize_error_message(fb_exc, secret_key=fb_key)
+                    logger.warning(
+                        "[LLMClient] fallback %s/%s also failed (%s)",
+                        fb_provider,
+                        fb_model,
+                        safe_fb,
+                    )
+
+            safe_last = cls.sanitize_error_message(last_exc, secret_key=resolved_key)
+            raise RuntimeError(
+                f"主要模型 {provider_cls.PROVIDER_NAME}/{resolved_model} 與備援模型（{', '.join(tried_labels)}）皆暫時無法完成：{safe_last}"
+            ) from None
 
     @classmethod
     def generate_json(
@@ -1237,7 +1492,75 @@ class LLMClient:
             gen_kwargs["retry_backoff_base"] = retry_backoff_base
 
         raw_text = cls.generate(**gen_kwargs)
-        return cls.parse_json_response(raw_text, expected_type=expected_type)
+        try:
+            return cls.parse_json_response(raw_text, expected_type=expected_type)
+        except LLMJsonParseError as first_err:
+            # 僅對可修復的格式錯誤（非型別不符）或輸出截斷執行至多 1 次格式修復重試
+            is_type_mismatch = "型別不符預期" in str(first_err)
+            if is_type_mismatch or max_retries <= 0:
+                raise
+
+            last_usage = cls.get_last_usage() or {}
+            finish_reason = str(last_usage.get("finish_reason") or "").upper()
+            is_truncated = finish_reason in ("MAX_TOKENS", "LENGTH")
+            cur_max_tok = int(gen_kwargs.get("max_tokens") or 4096)
+
+            logger.warning(
+                "[LLMClient] generate_json parse failed on %s/%s (%s; finish_reason=%s, resp_len=%d, out_tokens=%s, max_tokens=%d); performing 1 bounded format-repair retry",
+                provider,
+                model or "default",
+                first_err,
+                finish_reason or "unknown",
+                len(raw_text or ""),
+                last_usage.get("candidates_token_count"),
+                cur_max_tok,
+            )
+            repair_kwargs = dict(gen_kwargs)
+            repair_kwargs["temperature"] = 0.0
+            if is_truncated:
+                repair_kwargs["max_tokens"] = min(8192, max(cur_max_tok * 2, 8192))
+            repair_kwargs["prompt"] = (
+                f"{prompt}\n\n"
+                "【重要格式修正要求】請僅輸出單一完整且合法的 JSON，所有反斜線（如 LaTeX 公式）須雙重跳脫（例如 \\\\sum），不得包含多餘說明文字或未閉合括號。"
+                + ("請精簡冗長重複敘述，確保完整輸出所有必填欄位並正確閉合 JSON 結尾。" if is_truncated else "")
+            )
+            try:
+                repaired_raw = cls.generate(**repair_kwargs)
+                return cls.parse_json_response(repaired_raw, expected_type=expected_type)
+            except LLMJsonParseError as retry_err:
+                # 修復重試仍失敗時，若為平台模式且有已設定之備援模型，嘗試切換備援模型（完整保留 images 等參數並放寬備援 max_tokens）
+                is_personal = bool((api_key or "").strip())
+                prov_cls = cls.get_provider(provider)
+                eff_model = model or cls.get_platform_model_override() or prov_cls.DEFAULT_MODEL
+                fallbacks = cls.get_fallback_targets(
+                    prov_cls.PROVIDER_NAME,
+                    eff_model,
+                    is_personal_call=is_personal,
+                )
+                for fb_prov, fb_model in fallbacks:
+                    fb_cap = cls.get_model_capability(fb_prov, fb_model)
+                    fb_max_tok = max(cur_max_tok, int(fb_cap.get("max_output_tokens") or 6144))
+                    if is_truncated:
+                        fb_max_tok = min(8192, max(fb_max_tok, 8192))
+                    logger.warning(
+                        "[LLMClient] generate_json format-repair failed on %s/%s; switching to fallback %s/%s (max_tokens=%d)",
+                        prov_cls.PROVIDER_NAME,
+                        eff_model,
+                        fb_prov,
+                        fb_model,
+                        fb_max_tok,
+                    )
+                    fb_kwargs = dict(gen_kwargs)
+                    fb_kwargs["provider"] = fb_prov
+                    fb_kwargs["model"] = fb_model
+                    fb_kwargs["api_key"] = None
+                    fb_kwargs["max_tokens"] = fb_max_tok
+                    try:
+                        fb_raw = cls.generate(**fb_kwargs)
+                        return cls.parse_json_response(fb_raw, expected_type=expected_type)
+                    except Exception:
+                        continue
+                raise retry_err
 
     @classmethod
     def generate_json_with_usage(

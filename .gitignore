@@ -13,11 +13,17 @@ __pycache__/
 
 # 環境變數與機密資訊
 .env
+.env.*
+!.env.example
 *.env.local
 sk-*.txt
 sk-proj-*
 *.pem
 *.key
+*.log
+*.tmp
+.*.tmp.*
+.*.raw.pdf
 
 # 資料庫與本機暫存資料
 *.sqlite3

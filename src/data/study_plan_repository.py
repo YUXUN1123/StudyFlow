@@ -16,6 +16,7 @@ import os
 import re
 import shutil
 import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
@@ -31,6 +32,33 @@ from src.data.study_plan_models import (
 logger = logging.getLogger(__name__)
 
 _SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,80}$")
+_WIN_TRANSIENT_REPLACE_ERRNOS = frozenset({5, 32})
+_REPLACE_MAX_RETRIES = 6
+_REPLACE_BACKOFF_BASE = 0.03
+
+_PATH_LOCKS_GUARD = threading.Lock()
+_PATH_INDEX_LOCKS: Dict[str, threading.RLock] = {}
+_PATH_PLAN_LOCKS: Dict[str, threading.RLock] = {}
+
+
+def _get_shared_index_lock(storage_dir: str) -> threading.RLock:
+    key = os.path.normcase(os.path.abspath(storage_dir))
+    with _PATH_LOCKS_GUARD:
+        lk = _PATH_INDEX_LOCKS.get(key)
+        if lk is None:
+            lk = threading.RLock()
+            _PATH_INDEX_LOCKS[key] = lk
+        return lk
+
+
+def _get_shared_plan_lock(storage_dir: str, plan_id: str) -> threading.RLock:
+    key = f"{os.path.normcase(os.path.abspath(storage_dir))}::{plan_id}"
+    with _PATH_LOCKS_GUARD:
+        lk = _PATH_PLAN_LOCKS.get(key)
+        if lk is None:
+            lk = threading.RLock()
+            _PATH_PLAN_LOCKS[key] = lk
+        return lk
 
 
 class CorruptStudyPlanJsonError(ValueError):
@@ -53,20 +81,13 @@ class JsonStudyPlanRepository:
         self.storage_dir = os.path.abspath(storage_dir or STUDY_PLANS_DIR)
         self.plans_dir = os.path.join(self.storage_dir, "plans")
         self.index_file = os.path.join(self.storage_dir, "index.json")
-        self._index_lock = threading.RLock()
-        self._plan_locks_guard = threading.Lock()
-        self._plan_locks: Dict[str, threading.RLock] = {}
+        self._index_lock = _get_shared_index_lock(self.storage_dir)
         os.makedirs(self.plans_dir, exist_ok=True)
         if auto_recover:
             self.verify_and_recover_index()
 
     def _get_plan_lock(self, plan_id: str) -> threading.RLock:
-        with self._plan_locks_guard:
-            lk = self._plan_locks.get(plan_id)
-            if lk is None:
-                lk = threading.RLock()
-                self._plan_locks[plan_id] = lk
-            return lk
+        return _get_shared_plan_lock(self.storage_dir, plan_id)
 
     @staticmethod
     def _validate_plan_id(plan_id: Any) -> str:
@@ -89,7 +110,16 @@ class JsonStudyPlanRepository:
                 json.dump(payload, f, ensure_ascii=False, indent=2, allow_nan=False)
                 f.flush()
                 os.fsync(f.fileno())
-            os.replace(tmp_path, target_path)
+            for attempt in range(_REPLACE_MAX_RETRIES):
+                try:
+                    os.replace(tmp_path, target_path)
+                    return
+                except PermissionError as exc:
+                    winerr = getattr(exc, "winerror", None)
+                    if attempt + 1 < _REPLACE_MAX_RETRIES and (winerr in _WIN_TRANSIENT_REPLACE_ERRNOS or winerr is None):
+                        time.sleep(_REPLACE_BACKOFF_BASE * (2 ** attempt))
+                        continue
+                    raise
         except Exception:
             if os.path.exists(tmp_path):
                 try:
@@ -280,6 +310,25 @@ class JsonStudyPlanRepository:
                         report["corrupt_files"].append(bkp)
                     continue
                 plans_map[pid] = self._extract_index_entry(raw)
+            existing_plans: Optional[Dict[str, Any]] = None
+            try:
+                existing_idx = self._load_valid_index()
+                if isinstance(existing_idx, dict) and isinstance(existing_idx.get("plans"), dict):
+                    existing_plans = existing_idx["plans"]
+            except CorruptStudyPlanJsonError:
+                self._backup_corrupt_file(self.index_file)
+                existing_plans = None
+
+            if existing_plans is None and not plans_map and not os.path.exists(self.index_file):
+                report["rebuilt"] = False
+                report["total_indexed"] = 0
+                return report
+
+            if existing_plans is not None and existing_plans == plans_map:
+                report["rebuilt"] = False
+                report["total_indexed"] = len(plans_map)
+                return report
+
             self._write_index_map(plans_map)
             report["rebuilt"] = True
             report["total_indexed"] = len(plans_map)

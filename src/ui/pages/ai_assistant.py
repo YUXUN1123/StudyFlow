@@ -2236,6 +2236,7 @@ class AIAssistantController:
         personal_key: Optional[str],
         question: Optional[str],
         ai_session_id: Optional[str] = None,
+        enable_web_search: bool = False,
     ):
         """送出新問題（ask_new_question）或延續追問（ask_followup），並以 view_epoch 防止過期回寫
 
@@ -2345,6 +2346,7 @@ class AIAssistantController:
                     provider=prov_clean,
                     model=effective_model,
                     personal_key=effective_personal_key,
+                    enable_web_search=bool(enable_web_search),
                     conversation_id=target_cid,
                     request_id=target_rid,
                     qa_service=self.qa_service,
@@ -2364,6 +2366,7 @@ class AIAssistantController:
                     provider=prov_clean,
                     model=effective_model,
                     personal_key=effective_personal_key,
+                    enable_web_search=bool(enable_web_search),
                     request_id=target_rid,
                     qa_service=self.qa_service,
                     workspace_id=self.workspace_id,
@@ -3241,7 +3244,14 @@ def render_ai_assistant_page(
                         placeholder="例如：什麼是條件機率？或請說明堆疊 (Stack) 的 LIFO 特性...",
                         lines=3,
                     )
-                    submit_btn = gr.Button("送出新問題", variant="primary")
+                    with gr.Row():
+                        web_search_cb = gr.Checkbox(
+                            label="🌐 啟用網路搜尋（附可點擊來源網址）",
+                            value=False,
+                            interactive=True,
+                            scale=2,
+                        )
+                        submit_btn = gr.Button("送出新問題", variant="primary", scale=1)
 
                 # 教學設定與 AI 服務（預設收合，保留既有全部能力；需要調整時自行展開）
                 with gr.Accordion(
@@ -3344,6 +3354,14 @@ def render_ai_assistant_page(
                     page_name=page_name,
                     ai_session_id_state=local_ai_sid_state,
                     auth_identity_state=auth_identity_state,
+                )
+
+            with gr.Tab("快速複習卡（Flashcards）", id="flashcards"):
+                from src.ui.pages.flashcards_panel import render_flashcards_panel
+
+                render_flashcards_panel(
+                    auth_identity_state=auth_identity_state,
+                    page_enter_token=page_enter_token,
                 )
 
         # ===== 事件綁定 =====
@@ -3624,6 +3642,7 @@ def render_ai_assistant_page(
             question,
             ai_sid,
             ident,
+            web_search_on=False,
         ):
             from src.data.user_storage_context import user_storage_scopes
 
@@ -3651,6 +3670,7 @@ def render_ai_assistant_page(
                     pkey,
                     question,
                     ai_sid,
+                    enable_web_search=bool(web_search_on),
                 )
 
         def _scoped_retry(
@@ -3945,6 +3965,7 @@ def render_ai_assistant_page(
                 question_input,
                 local_ai_sid_state,
                 local_ident_state,
+                web_search_cb,
             ],
             outputs=view_outputs,
             trigger_mode="once",

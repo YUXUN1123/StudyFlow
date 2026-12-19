@@ -302,3 +302,337 @@ class PdfExportService:
             header_label=header_lbl,
             output_dir=output_dir,
         )
+
+    @classmethod
+    def export_practice_worksheet_pdf(
+        cls,
+        questions: List[Dict[str, Any]],
+        *,
+        version: str = "student",
+        subject: str = "",
+        chapter: str = "",
+        title: str = "",
+        export_date: Optional[str] = None,
+        output_dir: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """匯出個人化練習卷 PDF（支援學生作答版與教師參考版，涵蓋單選／多選／是非／簡答／計算題）。"""
+        if not isinstance(questions, list) or not questions:
+            return {
+                "success": False,
+                "file_path": None,
+                "format": None,
+                "page_count": 0,
+                "byte_size": 0,
+                "font_used": None,
+                "notice": None,
+                "error": "目前沒有可匯出的練習題目，請先產生或開始練習後再匯出。",
+            }
+        norm_ver = str(version or "student").strip().lower()
+        if norm_ver not in ("student", "teacher"):
+            return {
+                "success": False,
+                "file_path": None,
+                "format": None,
+                "page_count": 0,
+                "byte_size": 0,
+                "font_used": None,
+                "notice": None,
+                "error": f"不支援的匯出版本：{version}（僅支援 student 或 teacher）。",
+            }
+
+        ver_label = "教師參考版" if norm_ver == "teacher" else "學生作答版"
+        eff_subject = str(subject or "").strip() or str(
+            next((q.get("subject") for q in questions if isinstance(q, dict) and str(q.get("subject") or "").strip()), "")
+        ).strip() or "未分類科目"
+        eff_chapter = str(chapter or "").strip() or str(
+            next(
+                (
+                    q.get("chapter_name") or q.get("chapter") or q.get("unit_or_concept") or q.get("topic")
+                    for q in questions
+                    if isinstance(q, dict)
+                    and str(q.get("chapter_name") or q.get("chapter") or q.get("unit_or_concept") or q.get("topic") or "").strip()
+                ),
+                "",
+            )
+        ).strip() or "綜合範圍"
+        eff_date = str(export_date or datetime.now().strftime("%Y-%m-%d")).strip()
+        eff_title = str(title or "").strip() or f"{eff_subject}_{eff_chapter}_練習卷_{ver_label}"
+
+        body_html = render_practice_worksheet_html(
+            questions,
+            version=norm_ver,
+            subject=eff_subject,
+            chapter=eff_chapter,
+            export_date=eff_date,
+            for_pdf=True,
+        )
+        standalone_html = render_practice_worksheet_html(
+            questions,
+            version=norm_ver,
+            subject=eff_subject,
+            chapter=eff_chapter,
+            export_date=eff_date,
+            for_pdf=False,
+        )
+        header_lbl = f"StudyFlow 練習卷（{ver_label}）｜{eff_subject}"
+        return cls.export_html_to_pdf(
+            body_html=body_html,
+            standalone_html=standalone_html,
+            doc_title=eff_title,
+            header_label=header_lbl,
+            output_dir=output_dir,
+        )
+
+
+_LATEX_SYMBOL_MAP: Tuple[Tuple[str, str], ...] = (
+    (r"\leq", "≤"), (r"\le", "≤"), (r"\geq", "≥"), (r"\ge", "≥"),
+    (r"\neq", "≠"), (r"\ne", "≠"), (r"\approx", "≈"), (r"\equiv", "≡"),
+    (r"\times", "×"), (r"\cdot", "·"), (r"\div", "÷"), (r"\pm", "±"),
+    (r"\infty", "∞"), (r"\sum", "∑"), (r"\prod", "∏"), (r"\int", "∫"),
+    (r"\partial", "∂"), (r"\nabla", "∇"), (r"\in", "∈"), (r"\notin", "∉"),
+    (r"\subseteq", "⊆"), (r"\subset", "⊂"), (r"\cup", "∪"), (r"\cap", "∩"),
+    (r"\rightarrow", "→"), (r"\to", "→"), (r"\Rightarrow", "⇒"),
+    (r"\leftrightarrow", "↔"), (r"\Leftrightarrow", "⇔"),
+    (r"\alpha", "α"), (r"\beta", "β"), (r"\gamma", "γ"), (r"\delta", "δ"),
+    (r"\epsilon", "ε"), (r"\theta", "θ"), (r"\lambda", "λ"), (r"\mu", "μ"),
+    (r"\pi", "π"), (r"\rho", "ρ"), (r"\sigma", "σ"), (r"\tau", "τ"),
+    (r"\phi", "φ"), (r"\omega", "ω"), (r"\Delta", "Δ"), (r"\Sigma", "Σ"),
+    (r"\Omega", "Ω"), (r"\Phi", "Φ"),
+)
+
+
+def _format_worksheet_math_text(raw: Any) -> str:
+    """將題幹／解析中的常見 LaTeX 語法轉為乾淨 Unicode 數學符號並跳脫 HTML。"""
+    import html as _html
+
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    # 轉換 \frac{a}{b} -> (a)/(b)、\sqrt{x} -> √(x)
+    text = re.sub(r"\\frac\{([^{}]+)\}\{([^{}]+)\}", r"(\1)/(\2)", text)
+    text = re.sub(r"\\sqrt\{([^{}]+)\}", r"√(\1)", text)
+    for latex_cmd, uni in _LATEX_SYMBOL_MAP:
+        text = text.replace(latex_cmd, uni)
+    # 移除 $ / $$ 與 \( \) \[ \] 分隔符
+    text = text.replace("$$", "").replace("$", "")
+    text = text.replace(r"\(", "").replace(r"\)", "").replace(r"\[", "").replace(r"\]", "")
+    text = text.replace(r"\left", "").replace(r"\right", "")
+    escaped = _html.escape(text)
+    # 保留換行
+    return escaped.replace("\n", "<br/>")
+
+
+def _normalize_worksheet_qtype(question: Dict[str, Any]) -> str:
+    raw = str(question.get("question_type") or question.get("type") or "").strip()
+    if "多選" in raw:
+        return "多選題"
+    if "單選" in raw:
+        return "單選題"
+    if "是非" in raw or "判斷" in raw:
+        return "是非題"
+    if "計算" in raw or "推導" in raw or "證明" in raw:
+        return "計算題"
+    if "簡答" in raw or "申論" in raw or "問答" in raw:
+        return "簡答題"
+    if "選擇" in raw:
+        ans = question.get("correct_answer") or question.get("reference_answer") or question.get("answer")
+        if isinstance(ans, list) and len(ans) > 1:
+            return "多選題"
+        if isinstance(ans, str) and ("," in ans or "、" in ans):
+            return "多選題"
+        return "單選題"
+    return raw or "練習題"
+
+
+def _format_answer_value(val: Any) -> str:
+    if val is None:
+        return ""
+    if isinstance(val, bool):
+        return "正確 (True)" if val else "錯誤 (False)"
+    if isinstance(val, list):
+        return "、".join(str(x).strip() for x in val if str(x).strip())
+    s = str(val).strip()
+    if s.lower() == "true":
+        return "正確 (True)"
+    if s.lower() == "false":
+        return "錯誤 (False)"
+    return s
+
+
+def _format_question_citations_text(citations: Any) -> str:
+    """將題目 material_citations 格式化為完整來源文字（保留全部來源與頁碼，無來源時回傳空字串）。"""
+    if not isinstance(citations, list) or not citations:
+        return ""
+    parts: List[str] = []
+    seen = set()
+    for c in citations:
+        if not isinstance(c, dict):
+            continue
+        title = str(c.get("material_title") or c.get("filename") or c.get("material_id") or "").strip()
+        page = c.get("page")
+        sec_idx = c.get("section_index")
+        if isinstance(page, int) and not isinstance(page, bool) and page >= 1:
+            loc = f"{title} p.{page}" if title else f"p.{page}"
+        elif sec_idx is not None:
+            loc = f"{title} 段落 {sec_idx}" if title else f"段落 {sec_idx}"
+        elif title:
+            loc = title
+        else:
+            continue
+        if loc not in seen:
+            seen.add(loc)
+            parts.append(loc)
+    return "、".join(parts)
+
+
+def render_practice_worksheet_html(
+    questions: List[Dict[str, Any]],
+    *,
+    version: str = "student",
+    subject: str = "未分類科目",
+    chapter: str = "綜合範圍",
+    export_date: str = "",
+    for_pdf: bool = True,
+) -> str:
+    """渲染個人化練習卷 HTML（學生作答版嚴格不含答案與解析；教師參考版含正確答案與解析）。"""
+    import html as _html
+
+    is_teacher = str(version).strip().lower() == "teacher"
+    ver_label = "教師參考版（含答案與解析）" if is_teacher else "學生作答版"
+    eff_date = export_date or datetime.now().strftime("%Y-%m-%d")
+
+    student_info_bar = (
+        ""
+        if is_teacher
+        else (
+            '<div style="margin:10px 0 14px 0;padding:8px 12px;border:1px solid #CBD5E1;'
+            'border-radius:6px;background:#F8FAFC;font-size:10.5pt;color:#1E293B;">'
+            '姓名：________________　　學號：________________　　得分：________'
+            '</div>'
+        )
+    )
+
+    q_blocks: List[str] = []
+    for idx, q in enumerate(questions, start=1):
+        if not isinstance(q, dict):
+            continue
+        qtype = _normalize_worksheet_qtype(q)
+        diff = str(q.get("difficulty") or "").strip()
+        stem = _format_worksheet_math_text(
+            q.get("question_text") or q.get("stem") or q.get("content") or q.get("prompt") or ""
+        )
+        badge_text = f"{qtype}｜{diff}" if diff else qtype
+
+        # 選項排版
+        options_html = ""
+        raw_opts = q.get("options") or []
+        if qtype in ("單選題", "多選題") and isinstance(raw_opts, list) and raw_opts:
+            opt_rows = []
+            for o_idx, opt in enumerate(raw_opts):
+                if isinstance(opt, dict):
+                    lbl = str(opt.get("label") or chr(65 + o_idx)).strip()
+                    txt = _format_worksheet_math_text(opt.get("text") or opt.get("content") or "")
+                    opt_rows.append(f'<div style="margin:3px 0 3px 16px;">({ _html.escape(lbl) }) {txt}</div>')
+                else:
+                    txt = _format_worksheet_math_text(opt)
+                    # 若選項本身尚未含 (A)/A. 前綴則自動補上
+                    if re.match(r"^[(\[（]?[A-Ha-h][)\]）\.、\s]", str(opt).strip()):
+                        opt_rows.append(f'<div style="margin:3px 0 3px 16px;">{txt}</div>')
+                    else:
+                        opt_rows.append(f'<div style="margin:3px 0 3px 16px;">({chr(65 + o_idx)}) {txt}</div>')
+            options_html = '<div style="margin-top:6px;">' + "".join(opt_rows) + "</div>"
+        elif qtype == "是非題":
+            options_html = (
+                '<div style="margin:6px 0 0 16px;color:#334155;">'
+                '(　) 正確（True）　　　(　) 錯誤（False）'
+                '</div>'
+            )
+
+        # 作答區（學生版）或 參考答案與解析（教師版）
+        tail_html = ""
+        if not is_teacher:
+            if qtype == "計算題":
+                tail_html = (
+                    '<div style="margin-top:8px;padding:8px 10px;border:1px dashed #94A3B8;'
+                    'border-radius:4px;min-height:110px;color:#94A3B8;font-size:9pt;">'
+                    '【計算過程與作答區】<br/><br/><br/><br/><br/>'
+                    '</div>'
+                )
+            elif qtype == "簡答題":
+                tail_html = (
+                    '<div style="margin-top:8px;padding:8px 10px;border:1px dashed #94A3B8;'
+                    'border-radius:4px;min-height:72px;color:#94A3B8;font-size:9pt;">'
+                    '【作答區】<br/><br/><br/>'
+                    '</div>'
+                )
+            else:
+                tail_html = (
+                    '<div style="margin-top:6px;font-size:9.5pt;color:#475569;">'
+                    '作答：____________'
+                    '</div>'
+                )
+        else:
+            ans_str = _format_worksheet_math_text(
+                _format_answer_value(
+                    q.get("correct_answer")
+                    if q.get("correct_answer") not in (None, "")
+                    else (q.get("reference_answer") or q.get("answer"))
+                )
+            ) or "（尚未提供標準答案）"
+            exp_str = _format_worksheet_math_text(
+                q.get("explanation") or q.get("detailed_explanation") or q.get("solution") or ""
+            ) or "（尚未提供詳細解析）"
+            tail_html = (
+                '<div style="margin-top:8px;padding:8px 12px;border-left:3px solid #0F766E;'
+                'background:#F0FDFA;border-radius:4px;font-size:9.5pt;color:#134E4A;">'
+                f'<div><b>參考答案：</b>{ans_str}</div>'
+                f'<div style="margin-top:4px;"><b>解析：</b>{exp_str}</div>'
+                '</div>'
+            )
+
+        cit_text = _format_question_citations_text(q.get("material_citations"))
+        cit_html = (
+            f'<div style="margin-top:6px;font-size:8.5pt;color:#64748B;">'
+            f'教材來源：{_html.escape(cit_text)}</div>'
+            if cit_text
+            else ""
+        )
+
+        q_blocks.append(
+            '<div class="sf-ws-question" style="page-break-inside:avoid;break-inside:avoid;'
+            'margin-bottom:14px;padding:10px 12px;border:1px solid #E2E8F0;border-radius:6px;background:#FFFFFF;">'
+            '<div style="margin-bottom:4px;">'
+            f'<span style="font-weight:700;color:#0F172A;font-size:10.5pt;">第 {idx} 題</span> '
+            f'<span style="display:inline-block;padding:1px 6px;border-radius:4px;background:#F1F5F9;'
+            f'color:#334155;font-size:8.5pt;font-weight:600;">{_html.escape(badge_text)}</span>'
+            '</div>'
+            f'<div style="font-size:10.5pt;color:#0F172A;line-height:1.6;">{stem}</div>'
+            f'{options_html}'
+            f'{tail_html}'
+            f'{cit_html}'
+            '</div>'
+        )
+
+    body = (
+        '<div style="margin-bottom:12px;padding-bottom:10px;border-bottom:2px solid #0F172A;">'
+        f'<h1 style="margin:0 0 6px 0;font-size:16pt;color:#0F172A;">{_html.escape(subject)} — 個人化練習卷（{_html.escape(ver_label)}）</h1>'
+        '<div style="font-size:9.5pt;color:#475569;">'
+        f'<b>科目：</b>{_html.escape(subject)}　｜　'
+        f'<b>章節：</b>{_html.escape(chapter)}　｜　'
+        f'<b>題數：</b>{len(q_blocks)} 題　｜　'
+        f'<b>日期：</b>{_html.escape(eff_date)}'
+        '</div>'
+        '</div>'
+        f'{student_info_bar}'
+        + "".join(q_blocks)
+    )
+
+    if for_pdf:
+        return body
+
+    css = get_academic_document_css()
+    return (
+        "<!DOCTYPE html><html lang='zh-Hant'><head><meta charset='utf-8'/>"
+        f"<title>{_html.escape(subject)} 練習卷（{_html.escape(ver_label)}）</title>"
+        f"<style>{css}</style></head><body>{body}</body></html>"
+    )

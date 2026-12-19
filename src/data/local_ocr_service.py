@@ -11,9 +11,12 @@ from __future__ import annotations
 
 import base64
 import re
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from src.data.parser_service import DocumentParserService
+
+MIN_OCR_CONFIDENCE_THRESHOLD = 0.65
+MIN_EMBEDDED_IMAGE_PX = 80
 
 
 class LocalOCRService:
@@ -56,13 +59,19 @@ class LocalOCRService:
         if not isinstance(page_or_unit, dict):
             return False
         raw_text = str(page_or_unit.get("raw_text") or page_or_unit.get("text") or "")
+        signals = set(page_or_unit.get("visual_signals") or [])
+        if (
+            page_or_unit.get("is_garbled_text")
+            or "garbled_chinese_text" in signals
+            or DocumentParserService.detect_chinese_garbled_text(raw_text)["is_garbled"]
+        ):
+            return True
         compact_len = len(re.sub(r"\s+", "", raw_text))
         if compact_len >= 80:
             return False
 
         image_count = int(page_or_unit.get("image_count") or 0)
         drawing_count = int(page_or_unit.get("drawing_count") or 0)
-        signals = set(page_or_unit.get("visual_signals") or [])
         is_image_signal = bool(
             signals.intersection({"low_text_image_page", "scanned_pdf_page", "image_heavy_page"})
         )
@@ -82,6 +91,11 @@ class LocalOCRService:
             return native_clean
         ocr_block = f"[本機 OCR 辨識文字]\n{ocr_clean}"
         if not native_clean:
+            return ocr_block
+        if (
+            DocumentParserService.detect_chinese_garbled_text(native_clean)["is_garbled"]
+            and not DocumentParserService.detect_chinese_garbled_text(ocr_clean)["is_garbled"]
+        ):
             return ocr_block
         if ocr_clean in native_clean:
             return native_clean
@@ -105,6 +119,7 @@ class LocalOCRService:
             # RapidOCR 回傳 (result_list, elapse)；每筆為 [box, text, score]
             items = raw_out[0] if isinstance(raw_out, tuple) else raw_out
             lines = []
+            scores: List[float] = []
             if isinstance(items, str):
                 if items.strip():
                     lines.append(items.strip())
@@ -114,13 +129,36 @@ class LocalOCRService:
                         txt = str(entry[1] or "").strip()
                         if txt:
                             lines.append(txt)
+                            if len(entry) >= 3:
+                                try:
+                                    scores.append(float(entry[2]))
+                                except (TypeError, ValueError):
+                                    pass
                     elif isinstance(entry, str) and entry.strip():
                         lines.append(entry.strip())
-            ocr_text = "\n".join(lines).strip()
+            ocr_text = cls.normalize_math_and_table_ocr("\n".join(lines).strip())
+            avg_conf: Optional[float] = (
+                round(sum(scores) / len(scores), 4) if scores else None
+            )
+            needs_review = bool(
+                not ocr_text
+                or (avg_conf is not None and avg_conf < MIN_OCR_CONFIDENCE_THRESHOLD)
+            )
             return {
                 "success": True,
                 "ocr_text": ocr_text,
                 "line_count": len(lines),
+                "avg_confidence": avg_conf,
+                "needs_review": needs_review,
+                "review_reason": (
+                    "OCR 辨識結果為空，需人工確認"
+                    if not ocr_text
+                    else (
+                        f"OCR 平均信心度偏低（{avg_conf:.2f} < {MIN_OCR_CONFIDENCE_THRESHOLD:.2f}），建議人工確認"
+                        if needs_review and avg_conf is not None
+                        else None
+                    )
+                ),
                 "error": None,
             }
         except Exception as e:
@@ -128,8 +166,275 @@ class LocalOCRService:
                 "success": False,
                 "ocr_text": "",
                 "line_count": 0,
+                "avg_confidence": None,
+                "needs_review": True,
+                "review_reason": "OCR 執行失敗，需人工確認",
                 "error": f"本機 OCR 執行失敗：{type(e).__name__}: {e}",
             }
+
+    @staticmethod
+    def normalize_math_and_table_ocr(text: str) -> str:
+        """對 OCR 產出的常見數學符號與表格空白進行保守正規化（絕不自行補寫無法辨識之內容）。"""
+        s = str(text or "").strip()
+        if not s:
+            return ""
+        # 保守正規化常見比較／加減符號
+        s = s.replace("<=", "≤").replace(">=", "≥").replace("!=", "≠").replace("+-", "±")
+        # 保留多行表格結構，僅壓縮行內多餘連續空白
+        norm_lines = [re.sub(r"[ \t]{2,}", "  ", ln.rstrip()) for ln in s.splitlines()]
+        return "\n".join(norm_lines).strip()
+
+    @classmethod
+    def ocr_pdf_embedded_images(
+        cls,
+        file_path: str,
+        page_num: int,
+        *,
+        min_px: int = MIN_EMBEDDED_IMAGE_PX,
+        max_images_per_page: int = 6,
+        ocr_engine: Optional[Callable[[bytes], Any]] = None,
+    ) -> Dict[str, Any]:
+        """擷取 PDF 指定頁面的內嵌圖片（跳過微小裝飾圖示）並執行本機 OCR，保留真實頁碼。"""
+        try:
+            import fitz
+        except ImportError:
+            return {
+                "success": False,
+                "page_number": page_num,
+                "ocr_text": "",
+                "image_count": 0,
+                "needs_review": True,
+                "error": "缺少 PyMuPDF (fitz)",
+            }
+
+        try:
+            doc = fitz.open(file_path)
+            try:
+                if page_num < 1 or page_num > len(doc):
+                    return {
+                        "success": False,
+                        "page_number": page_num,
+                        "ocr_text": "",
+                        "image_count": 0,
+                        "needs_review": True,
+                        "error": f"頁碼超出範圍：{page_num}",
+                    }
+                page = doc[page_num - 1]
+                imgs = page.get_images(full=True)
+                blocks: List[str] = []
+                any_needs_review = False
+                processed = 0
+                for img_info in imgs:
+                    if processed >= max_images_per_page:
+                        break
+                    xref = img_info[0]
+                    base = doc.extract_image(xref)
+                    if not isinstance(base, dict) or not base.get("image"):
+                        continue
+                    w = int(base.get("width") or 0)
+                    h = int(base.get("height") or 0)
+                    if w < min_px or h < min_px:
+                        continue
+                    processed += 1
+                    res = cls.ocr_image_bytes(base["image"], ocr_engine=ocr_engine)
+                    if res.get("success") and res.get("ocr_text"):
+                        blocks.append(res["ocr_text"])
+                    if res.get("needs_review"):
+                        any_needs_review = True
+                combined = "\n".join(blocks).strip()
+                return {
+                    "success": True,
+                    "page_number": page_num,
+                    "ocr_text": f"[內嵌圖片 OCR 辨識]\n{combined}" if combined else "",
+                    "image_count": processed,
+                    "needs_review": any_needs_review,
+                    "error": None,
+                }
+            finally:
+                doc.close()
+        except Exception as e:
+            return {
+                "success": False,
+                "page_number": page_num,
+                "ocr_text": "",
+                "image_count": 0,
+                "needs_review": True,
+                "error": f"內嵌圖片擷取失敗：{type(e).__name__}: {e}",
+            }
+
+    @classmethod
+    def process_pdf_in_batches(
+        cls,
+        file_path: str,
+        page_units: List[Dict[str, Any]],
+        *,
+        batch_size: int = 8,
+        max_retries: int = 2,
+        existing_cache: Optional[Dict[str, Dict[str, Any]]] = None,
+        ocr_engine: Optional[Callable[[bytes], Any]] = None,
+    ) -> Dict[str, Any]:
+        """分批完整處理長篇 PDF 教材（保留真實頁碼、跳過已成功快取頁、記錄批次狀態／重試與 needs_review）。"""
+        bsize = max(1, int(batch_size))
+        retries = max(1, int(max_retries))
+        cache = existing_cache if isinstance(existing_cache, dict) else {}
+
+        batches_summary: List[Dict[str, Any]] = []
+        page_results: Dict[int, Dict[str, Any]] = {}
+        total_skipped_cached = 0
+        total_succeeded = 0
+        total_needs_review = 0
+        total_failed = 0
+
+        for b_idx in range(0, len(page_units), bsize):
+            batch_units = page_units[b_idx : b_idx + bsize]
+            batch_num = (b_idx // bsize) + 1
+            b_ok = 0
+            b_skip = 0
+            b_fail = 0
+            b_review = 0
+            b_errors: List[str] = []
+
+            for unit in batch_units:
+                pnum = int(unit.get("page") or unit.get("page_number") or 0)
+                if pnum <= 0:
+                    continue
+                cache_entry = cache.get(str(pnum)) or cache.get(pnum)
+                if isinstance(cache_entry, dict) and cache_entry.get("status") == "succeeded":
+                    total_skipped_cached += 1
+                    b_skip += 1
+                    page_results[pnum] = {
+                        "page_number": pnum,
+                        "status": "cached_skipped",
+                        "ocr_text": str(cache_entry.get("ocr_text") or ""),
+                        "needs_review": bool(cache_entry.get("needs_review", False)),
+                        "retries_used": 0,
+                        "error": None,
+                    }
+                    continue
+
+                if not cls.needs_local_ocr(unit):
+                    # 文字層充足頁：若含內嵌圖片則額外辨識內嵌圖片
+                    if int(unit.get("image_count") or 0) > 0:
+                        emb = cls.ocr_pdf_embedded_images(file_path, pnum, ocr_engine=ocr_engine)
+                        page_results[pnum] = {
+                            "page_number": pnum,
+                            "status": "succeeded" if emb.get("success") else "failed",
+                            "ocr_text": emb.get("ocr_text", ""),
+                            "needs_review": bool(emb.get("needs_review", False)),
+                            "retries_used": 0,
+                            "error": emb.get("error"),
+                        }
+                        if emb.get("success"):
+                            total_succeeded += 1
+                            b_ok += 1
+                        else:
+                            total_failed += 1
+                            b_fail += 1
+                            if emb.get("error"):
+                                b_errors.append(f"p.{pnum}: {emb['error']}")
+                        if emb.get("needs_review"):
+                            total_needs_review += 1
+                            b_review += 1
+                    else:
+                        total_skipped_cached += 1
+                        b_skip += 1
+                        page_results[pnum] = {
+                            "page_number": pnum,
+                            "status": "native_text_sufficient",
+                            "ocr_text": "",
+                            "needs_review": False,
+                            "retries_used": 0,
+                            "error": None,
+                        }
+                    continue
+
+                # 掃描／圖片頁：支援公式與密集內容高 DPI 與自動重試
+                signals = set(unit.get("visual_signals") or [])
+                is_math_or_table = bool(
+                    signals.intersection({"formula_dense", "math_formula", "table_dense", "chart_or_diagram"})
+                    or unit.get("suspected_formula_encoding_loss")
+                )
+                dpi = 190 if is_math_or_table else 150
+                max_dim = 1600 if is_math_or_table else 1280
+
+                last_res: Dict[str, Any] = {}
+                attempts = 0
+                for attempt in range(1, retries + 1):
+                    attempts = attempt
+                    last_res = cls.ocr_pdf_page(
+                        file_path,
+                        pnum,
+                        dpi=dpi,
+                        max_dimension=max_dim,
+                        ocr_engine=ocr_engine,
+                    )
+                    if last_res.get("success"):
+                        break
+
+                if last_res.get("success"):
+                    needs_rev = bool(last_res.get("needs_review", False))
+                    total_succeeded += 1
+                    b_ok += 1
+                    if needs_rev:
+                        total_needs_review += 1
+                        b_review += 1
+                    page_results[pnum] = {
+                        "page_number": pnum,
+                        "status": "needs_review" if needs_rev else "succeeded",
+                        "ocr_text": last_res.get("ocr_text", ""),
+                        "avg_confidence": last_res.get("avg_confidence"),
+                        "needs_review": needs_rev,
+                        "review_reason": last_res.get("review_reason"),
+                        "retries_used": attempts - 1,
+                        "dpi_used": dpi,
+                        "error": None,
+                    }
+                else:
+                    total_failed += 1
+                    total_needs_review += 1
+                    b_fail += 1
+                    b_review += 1
+                    err_msg = str(last_res.get("error") or "OCR 失敗")
+                    b_errors.append(f"p.{pnum}: {err_msg}")
+                    page_results[pnum] = {
+                        "page_number": pnum,
+                        "status": "failed",
+                        "ocr_text": "",
+                        "avg_confidence": None,
+                        "needs_review": True,
+                        "review_reason": "多次重試仍失敗，需人工確認原頁內容",
+                        "retries_used": attempts - 1,
+                        "dpi_used": dpi,
+                        "error": err_msg,
+                    }
+
+            b_status = "succeeded" if b_fail == 0 else ("partial" if (b_ok > 0 or b_skip > 0) else "failed")
+            batches_summary.append(
+                {
+                    "batch_index": batch_num,
+                    "page_range": [
+                        int(batch_units[0].get("page") or batch_units[0].get("page_number") or 0),
+                        int(batch_units[-1].get("page") or batch_units[-1].get("page_number") or 0),
+                    ] if batch_units else [],
+                    "status": b_status,
+                    "succeeded": b_ok,
+                    "skipped": b_skip,
+                    "failed": b_fail,
+                    "needs_review": b_review,
+                    "errors": b_errors,
+                }
+            )
+
+        return {
+            "total_pages": len(page_units),
+            "batch_count": len(batches_summary),
+            "succeeded_count": total_succeeded,
+            "skipped_cached_count": total_skipped_cached,
+            "failed_count": total_failed,
+            "needs_review_count": total_needs_review,
+            "batches": batches_summary,
+            "pages": page_results,
+        }
 
     @classmethod
     def ocr_pdf_page(

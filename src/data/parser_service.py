@@ -42,10 +42,91 @@ _DANGLING_INDEX_TOKENS_RE = re.compile(
 _MATH_CLUE_RE = re.compile(
     r"(?:P\s*\(|=\s*|\bBayes\b|\bPermutation\b|\bCombination\b|\bProbability\b|公式|定理|排列|組合|機率|複雜度|O\()"
 )
+_CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff]")
+_COMMON_CJK_CHARS = frozenset(
+    "的一是不了人我在有他這為之大來以個中上們到說國和地也子時道出而要於就下得可你年生"
+    "自會那後能對著事其裡所去行過家十用發天如然作方成者多日都三小軍二無同麼經法當起與"
+    "好看學進種將還分此心前面又定見只主沒公從知本明力理問體高實相回頭長物水義點文動"
+    "全意氣老現新些問感性情外重機正表結間位等第頁章節題目案解說明定義公式定理計算分析"
+    "統計機率母體樣本平均數中位數標準差變異數常態分布假設檢定迴歸相關係數隨機變數條件獨立"
+    "互斥事件期望值區間估計信賴區間顯著水準誤差資料教材內容重點整理筆記練習錯題診斷計畫"
+    "課程學習目標考試範圍概念推導步驟應用範例比較差異特性原則方法系統架構程式設計資料庫"
+    "網路演算法函數矩陣向量微積分導數積分極限線性代數經濟需求供給市場價格成本收益效率"
+    "物理化學生物歷史地理社會心理管理財務會計行銷策略組織決策評估測量觀察實驗結果結論"
+    "因此所以但是如果則若且或非即為是由於透過根據依照包含具有進行使用建立提供顯示確認"
+    "檢查驗證測試處理儲存讀取更新刪除新增修改選擇輸入輸出正確錯誤失敗成功完成狀態數量"
+    "比例總計最大最小範圍條件限制要求規範標準品質安全隔離權限身分帳號訪客登入登出設定"
+    "一二三四五六七八九十百千萬億零兩每各該此其某任全半多少高低長短大小新舊好壞真假對錯"
+    "上下左右前後內外中間旁邊遠近早晚快慢難易輕重強弱冷熱明暗清濁正負加減乘除等於大於小於"
+    "已知未知假設求證計算推論判斷選擇填空簡答申論是非單選多選分數成績評分回饋建議改善優點"
+    "缺點漏選錯選未答作答參考答案解析來源頁碼段落表格圖表圖片符號上下標括號引號標點符號"
+    "中文英文數字字母格式編碼字型亂碼正常異常無法可用不可應須必能會要可讓使把被給向往從自"
+    "的得地著了過嗎呢吧啊哦嗯呀啦嘛哪誰什麼怎麼為什麼多少幾時哪裡如何是否能否可以應該必須"
+    "這那它她們您咱大家彼此互相各自所有全部部分個別單獨共同一般特殊主要次要核心基礎進階"
+    "初步深入完整詳細簡略具體抽象客觀主觀直接間接明確模糊穩定動態靜態自動手動本機雲端公開"
+)
+_CNS_CID_FONT_HINTS = ("msung", "mhei", "mkai")
+_GB_CMAP_HINTS = ("unigb", "gb-euc", "gbk-", "gbpc-")
+_GB_CID_FONT_HINTS = ("stsong", "stheiti", "stkaiti", "stfangsong")
+_CNS_CMAP_HINTS = ("unicns", "b5pc", "eten-b5", "hkscs")
 
 
 class DocumentParserService:
     """提供 PDF 與 DOCX 考題與教材文字內容擷取"""
+
+    @classmethod
+    def detect_chinese_garbled_text(
+        cls,
+        text: str,
+        fonts: Optional[Sequence[Any]] = None,
+    ) -> Dict[str, Any]:
+        """偵測中文 PDF 文字層是否出現字型 CMap 映射錯亂或大面積亂碼。
+
+        檢查訊號：
+        1. PDF 字型與 CMap 編碼不匹配（例如繁體 MSung-Light 誤配簡體 UniGB-UCS2-H）。
+        2. 常見中文字比例異常偏低（>= 20 個中文字且常用字命中率 < 28%）。
+        3. 出現大量 Unicode 替代字元 U+FFFD。
+        """
+        raw = str(text or "")
+        reasons: List[str] = []
+        font_cmap_mismatch = False
+
+        if fonts:
+            for f in fonts:
+                if not isinstance(f, (list, tuple)) or len(f) < 6:
+                    continue
+                fname = str(f[3] or "").strip().lower()
+                fenc = str(f[5] or "").strip().lower()
+                if any(h in fname for h in _CNS_CID_FONT_HINTS) and any(h in fenc for h in _GB_CMAP_HINTS):
+                    font_cmap_mismatch = True
+                    reasons.append(f"PDF 字型編碼不匹配：{f[3]} 搭配 {f[5]}（繁體字型誤用簡體 CMap）")
+                elif any(h in fname for h in _GB_CID_FONT_HINTS) and any(h in fenc for h in _CNS_CMAP_HINTS):
+                    font_cmap_mismatch = True
+                    reasons.append(f"PDF 字型編碼不匹配：{f[3]} 搭配 {f[5]}（簡體字型誤用繁體 CMap）")
+
+        cjk_chars = _CJK_CHAR_RE.findall(raw)
+        cjk_count = len(cjk_chars)
+        common_hits = sum(1 for ch in cjk_chars if ch in _COMMON_CJK_CHARS)
+        common_ratio = round(common_hits / cjk_count, 4) if cjk_count > 0 else 1.0
+
+        if cjk_count >= 20 and common_ratio < 0.28:
+            reasons.append(
+                f"中文常用字比例異常偏低（{common_ratio * 100:.1f}%，共 {cjk_count} 個中文字），疑似字元映射錯亂／亂碼"
+            )
+
+        fffd_count = raw.count("\ufffd")
+        if fffd_count >= 3:
+            reasons.append(f"文字層包含 {fffd_count} 個無效替代字元 (U+FFFD)")
+
+        is_garbled = bool(font_cmap_mismatch or (cjk_count >= 20 and common_ratio < 0.28) or fffd_count >= 3)
+        return {
+            "is_garbled": is_garbled,
+            "quality_status": "garbled_text" if is_garbled else "ok",
+            "cjk_count": cjk_count,
+            "common_cjk_ratio": common_ratio,
+            "font_cmap_mismatch": font_cmap_mismatch,
+            "reasons": reasons,
+        }
 
     @classmethod
     def _parse_page_layout(cls, page, page_num: int, total_pages: int) -> str:
@@ -807,6 +888,11 @@ class DocumentParserService:
                     raw_text, is_two_column = cls._extract_textbook_page_blocks(page)
                     pua_info = cls._analyze_text_pua_and_formulas(raw_text)
                     clean_text = pua_info["clean_text"]
+                    try:
+                        page_fonts = page.get_fonts(full=True) or []
+                    except Exception:
+                        page_fonts = []
+                    garbled_info = cls.detect_chinese_garbled_text(clean_text, fonts=page_fonts)
 
                     try:
                         drawing_count = len(page.get_drawings() or [])
@@ -878,12 +964,21 @@ class DocumentParserService:
 
                     total_chars += len(display_text)
 
+                    if garbled_info["is_garbled"]:
+                        if "garbled_chinese_text" not in visual_signals:
+                            visual_signals.append("garbled_chinese_text")
+                        visual_priority = max(visual_priority, 95)
+
                     structured_pages.append({
                         "page": pnum,
                         "text": display_text,
                         "raw_text": raw_text,
                         "clean_text": clean_text,
                         "char_count": len(display_text),
+                        "text_quality": garbled_info["quality_status"],
+                        "is_garbled_text": garbled_info["is_garbled"],
+                        "garbled_reasons": garbled_info["reasons"],
+                        "common_cjk_ratio": garbled_info["common_cjk_ratio"],
                         "is_two_column": is_two_column,
                         "tables": tables,
                         "table_count": len(tables),
@@ -906,6 +1001,16 @@ class DocumentParserService:
                     pinned_pages=pinned_pages,
                 )
 
+                garbled_pages = [p["page"] for p in structured_pages if p.get("is_garbled_text")]
+                doc_quality = "garbled_text" if garbled_pages else "ok"
+                blocked_downstream = bool(garbled_pages and len(garbled_pages) >= max(1, len(structured_pages) / 2))
+                quality_warning = (
+                    f"偵測到第 {', '.join(str(x) for x in garbled_pages)} 頁中文文字編碼異常（疑似 PDF 字型 CMap 映射錯亂），"
+                    "為避免亂碼污染後續教材重點整理、知識庫與問答，已標記為解析品質不合格；建議改用內嵌正確字型之 PDF 重新匯出後上傳。"
+                    if garbled_pages
+                    else None
+                )
+
                 return {
                     "success": True,
                     "error": None,
@@ -913,6 +1018,10 @@ class DocumentParserService:
                     "pages": structured_pages,
                     "page_count": page_count,
                     "char_count": total_chars,
+                    "text_quality": doc_quality,
+                    "garbled_pages": garbled_pages,
+                    "blocked_for_downstream": blocked_downstream,
+                    "quality_warning": quality_warning,
                     "visual_triage": visual_triage,
                 }
             finally:

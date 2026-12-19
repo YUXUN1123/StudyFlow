@@ -965,6 +965,8 @@ class QAService:
         taxonomy_context: Optional[Dict[str, Any]] = None,
         taxonomy_service: Optional[Any] = None,
         taxonomy_resolver: Optional[Any] = None,
+        enable_web_search: bool = False,
+        web_search_fetcher: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """唯讀解析可選 Flexible Taxonomy 上下文（不要求必須建立分類，無分類時回傳空安全結構）"""
         ctx = taxonomy_context if isinstance(taxonomy_context, dict) else {}
@@ -2896,6 +2898,8 @@ class QAService:
         taxonomy_context: Optional[Dict[str, Any]] = None,
         taxonomy_service: Optional[Any] = None,
         taxonomy_resolver: Optional[Any] = None,
+        enable_web_search: bool = False,
+        web_search_fetcher: Optional[Any] = None,
     ) -> Dict[str, Any]:
         """根據教學模式、AI 來源（platform / personal）、已上傳教材與可選 Flexible Taxonomy 回答使用者問題"""
         if not question or not question.strip():
@@ -3113,9 +3117,55 @@ class QAService:
                 "sources": [],
             }
 
+        web_sources: List[Dict[str, Any]] = []
+        web_search_status: str = "disabled"
+        web_search_error: Optional[str] = None
+        question_for_llm = question
+
+        if enable_web_search:
+            from src.data.web_search_service import WebSearchService
+
+            ws_res = WebSearchService.search(question, fetcher=web_search_fetcher)
+            if ws_res.get("success") and ws_res.get("results"):
+                web_sources = list(ws_res["results"])
+                web_search_status = "succeeded"
+                web_ctx = WebSearchService.build_prompt_context(web_sources)
+                question_for_llm = (
+                    f"{question}\n\n"
+                    f"{web_ctx}\n\n"
+                    "請用繁體中文回答上述問題，清楚區分「教材來源」與「網路來源」，"
+                    "僅可引用上方實際提供的來源，不可捏造任何網址或事實。"
+                )
+            else:
+                web_search_status = "failed"
+                web_search_error = str(ws_res.get("error") or "網路搜尋失敗")
+
+        def _attach_web_metadata(result_dict: Dict[str, Any]) -> Dict[str, Any]:
+            if not enable_web_search:
+                result_dict.setdefault("web_sources", [])
+                result_dict.setdefault("web_search_status", "disabled")
+                return result_dict
+            from src.data.web_search_service import WebSearchService
+
+            ans = str(result_dict.get("answer") or "")
+            if web_search_status == "succeeded" and web_sources:
+                cite_md = WebSearchService.format_citations_markdown(web_sources)
+                if cite_md and "網路參考來源" not in ans:
+                    ans = ans + cite_md
+            elif web_search_status == "failed" and web_search_error:
+                warn_line = f"> ⚠️ 網路搜尋未成功：{web_search_error}（以下回答未包含外部網頁來源）\n\n"
+                if warn_line.strip() not in ans:
+                    ans = warn_line + ans
+            result_dict["answer"] = ans
+            result_dict["web_sources"] = web_sources
+            result_dict["web_search_status"] = web_search_status
+            if web_search_error:
+                result_dict["web_search_error"] = web_search_error
+            return result_dict
+
         try:
             ai_answer = cls._call_gemini(
-                question,
+                question_for_llm,
                 chunks,
                 mode=active_mode,
                 history=history,
@@ -3145,7 +3195,7 @@ class QAService:
                     f"⚠️【來源核對提醒】回答中提及{'與'.join(notice_parts)}，並未出現在本次實際教材檢索結果中，請以下方「教材來源依據」為準。"
                 )
 
-            return {
+            return _attach_web_metadata({
                 "status": "gemini_success",
                 "mode": active_mode,
                 "ai_source": active_source,
@@ -3157,7 +3207,7 @@ class QAService:
                 "used_gemini": True,
                 "answer": final_answer,
                 "sources": chunks,
-            }
+            })
         except Exception:
             if chunks:
                 return {
@@ -3181,7 +3231,7 @@ class QAService:
                     ),
                     "sources": chunks,
                 }
-            return {
+            return _attach_web_metadata({
                 "status": "api_error_no_material",
                 "mode": active_mode,
                 "ai_source": active_source,
@@ -3199,4 +3249,4 @@ class QAService:
                     notice=f"⚠️ {active_provider} AI 服務暫時無法使用，且目前無對應教材片段，無法提供雲端生成式 AI 教學。",
                 ),
                 "sources": [],
-            }
+            })

@@ -409,17 +409,62 @@ def render_ai_grading_feedback_html(sub_info: Optional[Dict[str, Any]]) -> str:
                 f'<strong>已保留您的原始作答：</strong><div style="margin-top:3px; white-space:pre-wrap;">{_esc(user_ans)}</div></div>'
             )
     else:
+        strengths = [str(s) for s in (gr_res.get("strengths") or []) if str(s).strip()]
+        suggestions = [str(s) for s in (gr_res.get("improvement_suggestions") or []) if str(s).strip()]
+        g_details = [d for d in (gr_res.get("grading_details") or gr_res.get("rubric_breakdown") or []) if isinstance(d, dict)]
+
+        if g_details:
+            detail_rows = []
+            for d in g_details:
+                crit = _esc(d.get("criterion") or "")
+                d_sc = d.get("score")
+                d_max = d.get("max_score")
+                if d_sc is not None and d_max is not None:
+                    sc_txt = f"{d_sc} / {d_max}"
+                elif d.get("score_ratio") is not None:
+                    sc_txt = f"{round(float(d['score_ratio']) * 100)}%"
+                else:
+                    sc_txt = "—"
+                cmt = _esc(d.get("comment") or "")
+                detail_rows.append(
+                    f"<tr><td style='border:1px solid #CBD5E1; padding:5px 8px; font-weight:600;'>{crit}</td>"
+                    f"<td style='border:1px solid #CBD5E1; padding:5px 8px; white-space:nowrap;'>{_esc(sc_txt)}</td>"
+                    f"<td style='border:1px solid #CBD5E1; padding:5px 8px;'>{cmt}</td></tr>"
+                )
+            blocks.append(
+                "<div style='margin-top:8px; font-size:12.5px; color:#1E293B;'>"
+                "<strong>各評分項目得分與評語：</strong>"
+                "<table style='width:100%; border-collapse:collapse; margin-top:4px; background:#FFFFFF;'>"
+                "<thead><tr>"
+                "<th style='border:1px solid #CBD5E1; padding:5px 8px; background:#F1F5F9; text-align:left;'>評分項目</th>"
+                "<th style='border:1px solid #CBD5E1; padding:5px 8px; background:#F1F5F9; text-align:left;'>得分</th>"
+                "<th style='border:1px solid #CBD5E1; padding:5px 8px; background:#F1F5F9; text-align:left;'>評語</th>"
+                "</tr></thead>"
+                f"<tbody>{''.join(detail_rows)}</tbody></table></div>"
+            )
+        if strengths:
+            li_html = "".join(f"<li>{_esc(s)}</li>" for s in strengths)
+            blocks.append(
+                f'<div style="margin-top:8px; font-size:12.5px; color:#166534;">'
+                f'<strong>作答優點：</strong><ul style="margin:4px 0 0 0; padding-left:18px;">{li_html}</ul></div>'
+            )
         if error_reasons:
             li_html = "".join(f"<li>{_esc(e)}</li>" for e in error_reasons)
             blocks.append(
                 f'<div style="margin-top:8px; font-size:12.5px; color:#7F1D1D;">'
-                f'<strong>錯誤原因：</strong><ul style="margin:4px 0 0 0; padding-left:18px;">{li_html}</ul></div>'
+                f'<strong>錯誤觀念／原因：</strong><ul style="margin:4px 0 0 0; padding-left:18px;">{li_html}</ul></div>'
             )
         if missing_pts:
             li_html = "".join(f"<li>{_esc(m)}</li>" for m in missing_pts)
             blocks.append(
                 f'<div style="margin-top:8px; font-size:12.5px; color:#92400E;">'
                 f'<strong>缺少之關鍵概念／步驟：</strong><ul style="margin:4px 0 0 0; padding-left:18px;">{li_html}</ul></div>'
+            )
+        if suggestions:
+            li_html = "".join(f"<li>{_esc(s)}</li>" for s in suggestions)
+            blocks.append(
+                f'<div style="margin-top:8px; font-size:12.5px; color:#1E3A8A;">'
+                f'<strong>具體改善建議：</strong><ul style="margin:4px 0 0 0; padding-left:18px;">{li_html}</ul></div>'
             )
 
     if std_ans:
@@ -1432,8 +1477,11 @@ class PracticeController:
                 ),
                 "has_active_session": False,
                 "is_mcq_or_tf": False,
+                "is_multi_select": False,
                 "radio_choices": [],
                 "radio_value": None,
+                "checkbox_choices": [],
+                "checkbox_value": [],
                 "text_value": "",
                 "text_label": "作答區（計算步驟或簡答）",
                 "text_placeholder": "請輸入您的作答內容",
@@ -1482,17 +1530,27 @@ class PracticeController:
 
         if q_type == "選擇題" and options:
             is_choice = True
-            radio_choices: List[Any] = options
+        is_multi = (q_type == "多選題" and bool(options))
+        if is_multi:
+            is_choice = False
+            radio_choices = []
+            checkbox_choices: List[Any] = options
         elif q_type == "是非題":
             is_choice = True
+            checkbox_choices = []
             radio_choices = (
                 [("正確（True）", "True"), ("錯誤（False）", "False")]
                 if is_ai_session
                 else ["True", "False"]
             )
         else:
-            is_choice = False
-            radio_choices = []
+            checkbox_choices = []
+            if q_type == "選擇題" and options:
+                is_choice = True
+                radio_choices = options
+            else:
+                is_choice = False
+                radio_choices = []
 
         if sub_info is not None:
             saved_ans = sub_info.get("user_answer", "")
@@ -1505,24 +1563,30 @@ class PracticeController:
             c[1] if isinstance(c, tuple) else c for c in radio_choices
         ]
         radio_val = saved_ans if (is_choice and saved_ans in valid_choice_values) else None
-        text_val = str(saved_ans) if not is_choice else ""
+        checkbox_val = (
+            [v for v in saved_ans if v in checkbox_choices]
+            if (is_multi and isinstance(saved_ans, list))
+            else []
+        )
+        text_val = str(saved_ans) if (not is_choice and not is_multi) else ""
 
         if is_ai_session:
             already_submitted = sub_info is not None
             scope_lbl = self._get_workspace_display_label(
                 slot.get("workspace_id") if "workspace_id" in slot else session.get("workspace_id")
             )
-            text_label = (
-                "計算過程與最終答案（請寫下解題步驟，系統將依步驟與結果進行批改）"
-                if q_type == "計算題"
-                else "簡答作答區（請用自己的話說明核心概念與理由）"
-            )
-            text_placeholder = (
-                "例如：\n步驟 1：先求條件補事件機率 ...\n步驟 2：套用乘法法則 ...\n最終答案：..."
-                if q_type == "計算題"
-                else "請輸入您的回答內容，建議涵蓋主要定義、理由與關鍵概念..."
-            )
-            text_lines = 5 if q_type == "計算題" else 4
+            if q_type == "申論題":
+                text_label = "申論題作答區（請分段完整論述核心觀念、邏輯推論與例證）"
+                text_placeholder = "請撰寫完整申論回答：建議分段闡述核心定義、推論過程、關鍵概念與具體例證..."
+                text_lines = 10
+            elif q_type == "計算題":
+                text_label = "計算過程與最終答案（請寫下解題步驟，系統將依步驟與結果進行批改）"
+                text_placeholder = "例如：\n步驟 1：先求條件補事件機率 ...\n步驟 2：套用乘法法則 ...\n最終答案：..."
+                text_lines = 5
+            else:
+                text_label = "簡答作答區（請用自己的話說明核心概念與理由）"
+                text_placeholder = "請輸入您的回答內容，建議涵蓋主要定義、理由與關鍵概念..."
+                text_lines = 4
             finished = bool(session.get("finished")) or show_summary
             summary_html = render_session_summary_html(compute_session_summary(session)) if finished else ""
             ak_panel = self._build_answer_key_panel(None)
@@ -1537,8 +1601,11 @@ class PracticeController:
                 ),
                 "has_active_session": True,
                 "is_mcq_or_tf": is_choice,
+                "is_multi_select": is_multi,
                 "radio_choices": radio_choices,
                 "radio_value": radio_val,
+                "checkbox_choices": checkbox_choices,
+                "checkbox_value": checkbox_val,
                 "text_value": text_val,
                 "text_label": text_label,
                 "text_placeholder": text_placeholder,
@@ -1863,6 +1930,7 @@ class PracticeController:
         radio_answer: Optional[str],
         text_answer: Optional[str],
         *,
+        checkbox_answer: Optional[List[str]] = None,
         ai_source_label: str = AI_SOURCE_PLATFORM_LABEL,
         provider: Optional[str] = None,
         model: Optional[str] = None,
@@ -1897,8 +1965,16 @@ class PracticeController:
             )
 
         q_type = str(question.get("question_type") or "")
+        is_multi = q_type == "多選題" and bool(question.get("options"))
         is_choice = (q_type == "選擇題" and bool(question.get("options"))) or q_type == "是非題"
-        raw_user_answer = radio_answer if is_choice else ("" if text_answer is None else str(text_answer))
+        if is_multi:
+            raw_user_answer = list(checkbox_answer) if isinstance(checkbox_answer, (list, tuple)) else (
+                list(radio_answer) if isinstance(radio_answer, (list, tuple)) else []
+            )
+        elif is_choice:
+            raw_user_answer = radio_answer
+        else:
+            raw_user_answer = "" if text_answer is None else str(text_answer)
 
         # 保留草稿以便異常或空答時不遺失使用者輸入
         drafts = session.setdefault("drafts", {})
@@ -1914,8 +1990,16 @@ class PracticeController:
             submissions[slot_key] = updated_existing
             return self.render_current_state(session, mode_label=mode_lbl)
 
-        if raw_user_answer is None or not str(raw_user_answer).strip():
-            msg = "請先選擇一個選項再提交答案。" if is_choice else "請先輸入您的作答內容再提交批改。"
+        is_empty_answer = (
+            (is_multi and len(raw_user_answer) == 0)
+            or (not is_multi and (raw_user_answer is None or not str(raw_user_answer).strip()))
+        )
+        if is_empty_answer:
+            msg = (
+                "請至少選擇一個選項再提交答案。"
+                if is_multi
+                else ("請先選擇一個選項再提交答案。" if is_choice else "請先輸入您的作答內容再提交批改。")
+            )
             return self.render_current_state(
                 session,
                 mode_label=mode_lbl,
@@ -2470,6 +2554,77 @@ class PracticeController:
             "view": view,
         }
 
+    def export_current_session_pdf(
+        self,
+        session: Optional[Dict[str, Any]],
+        *,
+        version: str = "student",
+        output_dir: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """將目前練習工作階段的題目匯出為學生作答版或教師參考版 PDF。"""
+        from src.data.pdf_export_service import PdfExportService
+
+        if not isinstance(session, dict) or not session.get("slots"):
+            return {
+                "success": False,
+                "file_path": None,
+                "notice_html": _render_notice_html(
+                    "目前尚未載入練習題目，請先產生 AI 練習題或開始練習後再匯出 PDF。",
+                    "warning",
+                ),
+                "error": "目前尚未載入練習題目",
+            }
+
+        questions: List[Dict[str, Any]] = []
+        for slot in session.get("slots") or []:
+            q = self._resolve_slot_question(slot, session)
+            if isinstance(q, dict):
+                q_copy = dict(q)
+                # 若為原始考卷題目且尚未內嵌答案／解析，補齊已登錄答案鍵（僅供教師參考版使用）
+                if q_copy.get("question_source") != "ai_generated" and q_copy.get("exam_id") and q_copy.get("question_id"):
+                    ak = self.practice_service.get_answer_key(q_copy["exam_id"], q_copy["question_id"])
+                    if isinstance(ak, dict):
+                        if not q_copy.get("correct_answer") and ak.get("correct_answer"):
+                            q_copy["correct_answer"] = ak.get("correct_answer")
+                        if not q_copy.get("explanation") and ak.get("explanation"):
+                            q_copy["explanation"] = ak.get("explanation")
+                questions.append(q_copy)
+
+        if not questions:
+            return {
+                "success": False,
+                "file_path": None,
+                "notice_html": _render_notice_html("找不到可匯出的題目內容，請重新產生或載入練習。", "warning"),
+                "error": "找不到可匯出的題目內容",
+            }
+
+        res = PdfExportService.export_practice_worksheet_pdf(
+            questions,
+            version=version,
+            output_dir=output_dir,
+        )
+        ver_label = "教師參考版" if str(version).strip().lower() == "teacher" else "學生作答版"
+        if not res.get("success") or not res.get("file_path"):
+            err_msg = str(res.get("error") or "未知錯誤")
+            return {
+                "success": False,
+                "file_path": None,
+                "notice_html": _render_notice_html(f"匯出「{ver_label}」PDF 失敗：{err_msg}", "error"),
+                "error": err_msg,
+            }
+
+        notice_extra = f"（{res['notice']}）" if res.get("notice") else ""
+        return {
+            "success": True,
+            "file_path": res["file_path"],
+            "page_count": res.get("page_count", 1),
+            "notice_html": _render_notice_html(
+                f"已成功產生「{ver_label}」（共 {len(questions)} 題，{res.get('page_count', 1)} 頁），請點擊下方檔案下載。{notice_extra}",
+                "success",
+            ),
+            "error": None,
+        }
+
 
 def _get_provider_models(provider_name: str) -> Tuple[List[str], str]:
     try:
@@ -2823,6 +2978,13 @@ def render_practice_page(
                 visible=False,
                 interactive=True,
             )
+            answer_checkbox = gr.CheckboxGroup(
+                choices=[],
+                value=[],
+                label="選擇所有正確答案（可複選）",
+                visible=False,
+                interactive=True,
+            )
             answer_text = gr.Textbox(
                 label="作答區（計算步驟或簡答）",
                 placeholder="請輸入您的作答內容",
@@ -2865,6 +3027,20 @@ def render_practice_page(
 
         # 練習摘要區
         summary_html = gr.HTML(value="")
+
+        # 練習卷 PDF 匯出區（支援學生作答版與教師參考版）
+        with gr.Group(elem_classes=["sf-card"]):
+            gr.HTML(
+                '<div style="font-size:14px;font-weight:700;color:#0F172A;margin-bottom:4px;">練習卷 PDF 匯出</div>'
+                '<div style="font-size:12.5px;color:#64748B;margin-bottom:8px;">'
+                '可將目前練習題組匯出為 A4 練習卷：<b>學生作答版</b>僅含題目與作答空間（不含答案）；<b>教師參考版</b>包含標準答案與詳細解析。'
+                '</div>'
+            )
+            with gr.Row():
+                export_student_pdf_btn = gr.Button("匯出學生作答版 PDF", variant="secondary", scale=1)
+                export_teacher_pdf_btn = gr.Button("匯出教師參考版 PDF", variant="secondary", scale=1)
+            export_pdf_notice_html = gr.HTML(value="")
+            export_pdf_file = gr.File(label="下載練習卷 PDF", visible=False, interactive=False)
 
         # 預設收合之答案鍵管理區（僅原始考卷／錯題模式顯示）
         with gr.Accordion("答案鍵登錄與確認（僅原始考古題模式使用，預設收合）", open=False, visible=False) as ak_accordion:
@@ -2917,11 +3093,17 @@ def render_practice_page(
                     interactive=not locked,
                 ),
                 gr.update(
+                    choices=view.get("checkbox_choices", []),
+                    value=view.get("checkbox_value", []),
+                    visible=has_s and bool(view.get("is_multi_select")),
+                    interactive=not locked,
+                ),
+                gr.update(
                     value=view["text_value"],
                     label=view.get("text_label", "作答區（計算步驟或簡答）"),
                     placeholder=view.get("text_placeholder", "請輸入您的作答內容"),
                     lines=view.get("text_lines", 3),
-                    visible=has_s and (not is_choice),
+                    visible=has_s and (not is_choice) and (not bool(view.get("is_multi_select"))),
                     interactive=not locked,
                 ),
                 gr.update(visible=view.get("show_ai_submit", False)),
@@ -2953,6 +3135,7 @@ def render_practice_page(
             question_card_html,
             answer_panel,
             answer_radio,
+            answer_checkbox,
             answer_text,
             ai_submit_row,
             submit_ai_btn,
@@ -3222,7 +3405,7 @@ def render_practice_page(
                 return _pack_view(scoped_ctrl.load_existing_ai_set(set_id, scope_value=scope_val))
 
         # AI 提交批改按鈕（兩階段 generator：先鎖定送出按鈕防雙點，再透過 submission_id 冪等批改）
-        def on_submit_ai(sess, r_ans, t_ans, source_lbl, prov_val, model_val, p_key, ai_sid, ident):
+        def on_submit_ai(sess, r_ans, t_ans, source_lbl, prov_val, model_val, p_key, ai_sid, ident, cb_ans=None):
             from src.data.user_storage_context import user_storage_scopes
             scoped_ctrl, stack = _resolve_practice_ctrl(ident, "on_submit_ai")
             if scoped_ctrl is None or stack is None:
@@ -3250,6 +3433,7 @@ def render_practice_page(
                     sess,
                     r_ans,
                     t_ans,
+                    checkbox_answer=cb_ans,
                     ai_source_label=source_lbl,
                     provider=prov_val,
                     model=model_val,
@@ -3501,6 +3685,7 @@ def render_practice_page(
                 ai_personal_key_input,
                 local_ai_sid_state,
                 local_ident_state,
+                answer_checkbox,
             ],
             outputs=view_outputs,
         )
@@ -3713,5 +3898,32 @@ def render_practice_page(
                     outputs=filter_sync_outputs,
                     show_progress="hidden",
                 )
+
+        def _make_pdf_export_handler(ver: str):
+            def _handle_export(session, ident):
+                from src.data.user_storage_context import user_storage_scopes
+                scoped_ctrl, _ = _resolve_practice_ctrl(ident, f"export_pdf_{ver}")
+                if scoped_ctrl is None:
+                    return (
+                        gr.update(visible=False, value=None),
+                        _render_notice_html("身分尚未初始化完成，請稍候再試。", "warning"),
+                    )
+                with user_storage_scopes(ident):
+                    res = scoped_ctrl.export_current_session_pdf(session, version=ver)
+                if res.get("success") and res.get("file_path"):
+                    return gr.update(value=res["file_path"], visible=True), res["notice_html"]
+                return gr.update(visible=False, value=None), res["notice_html"]
+            return _handle_export
+
+        export_student_pdf_btn.click(
+            fn=_make_pdf_export_handler("student"),
+            inputs=[session_state, local_ident_state],
+            outputs=[export_pdf_file, export_pdf_notice_html],
+        )
+        export_teacher_pdf_btn.click(
+            fn=_make_pdf_export_handler("teacher"),
+            inputs=[session_state, local_ident_state],
+            outputs=[export_pdf_file, export_pdf_notice_html],
+        )
 
     return page_container

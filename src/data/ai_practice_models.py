@@ -28,9 +28,9 @@ VALID_STYLE_CONFIDENCE_LEVELS = ("insufficient", "low", "moderate", "high")
 VALID_STYLE_ANALYSIS_MODES = ("llm_hybrid", "statistical_only")
 
 VALID_AI_SOURCES = ("platform", "personal")
-VALID_AI_QUESTION_TYPES = ("選擇題", "是非題", "計算題", "簡答題")
+VALID_AI_QUESTION_TYPES = ("選擇題", "多選題", "是非題", "計算題", "簡答題", "申論題")
 VALID_AI_DIFFICULTIES = ("基礎", "中等", "進階")
-VALID_ANSWER_FORMATS = ("mcq_option", "boolean", "numeric", "symbolic", "text")
+VALID_ANSWER_FORMATS = ("mcq_option", "multi_select", "boolean", "numeric", "symbolic", "text", "essay")
 VALID_VALIDATION_STATUSES = ("verified", "flagged")
 VALID_GRADING_STATUSES = ("graded", "needs_review")
 VALID_GRADING_MODES = ("auto_graded", "ai_graded", "needs_review")
@@ -38,9 +38,11 @@ VALID_GRADING_VERDICTS = ("correct", "incorrect", "needs_review")
 VALID_GRADING_CONFIDENCES = ("high", "medium", "low")
 VALID_GRADING_METHODS = (
     "deterministic_mcq",
+    "deterministic_multi_select",
     "deterministic_tf",
     "calculation_hybrid",
     "short_answer_llm",
+    "essay_llm",
     "needs_review_guard",
 )
 
@@ -151,6 +153,10 @@ GRADING_RUBRIC_ALLOWED_FIELDS = frozenset({
     "key_points",
     "common_mistakes",
     "acceptable_variants",
+    "criteria",
+    "max_score",
+    "passing_score",
+    "answer_requirements",
 })
 
 AI_PRACTICE_QUESTION_ALLOWED_FIELDS = frozenset({
@@ -239,6 +245,8 @@ AI_GRADING_RESULT_ALLOWED_FIELDS = frozenset({
     "missing_key_points",
     "grading_details",
     "rubric_breakdown",
+    "strengths",
+    "improvement_suggestions",
     "concepts",
     "error_concept_tags",
     "material_citations",
@@ -612,11 +620,36 @@ def validate_material_citation(citation: Any) -> List[str]:
 
 def build_grading_rubric(data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     raw = data or {}
-    return {
+    out: Dict[str, Any] = {
         "key_points": [str(x).strip() for x in (raw.get("key_points") or []) if str(x).strip()],
         "common_mistakes": [str(x).strip() for x in (raw.get("common_mistakes") or []) if str(x).strip()],
         "acceptable_variants": [str(x).strip() for x in (raw.get("acceptable_variants") or []) if str(x).strip()],
     }
+    if isinstance(raw.get("criteria"), list) and raw.get("criteria"):
+        cleaned_criteria = []
+        for c in raw["criteria"]:
+            if not isinstance(c, dict):
+                continue
+            name = str(c.get("name") or c.get("criterion") or "").strip()
+            if not name:
+                continue
+            entry: Dict[str, Any] = {"name": name}
+            if is_finite_number(c.get("max_score")) and float(c["max_score"]) > 0:
+                entry["max_score"] = float(c["max_score"])
+            desc = str(c.get("description") or "").strip()
+            if desc:
+                entry["description"] = desc
+            cleaned_criteria.append(entry)
+        if cleaned_criteria:
+            out["criteria"] = cleaned_criteria
+    if is_finite_number(raw.get("max_score")) and float(raw["max_score"]) > 0:
+        out["max_score"] = float(raw["max_score"])
+    if is_finite_number(raw.get("passing_score")) and float(raw["passing_score"]) >= 0:
+        out["passing_score"] = float(raw["passing_score"])
+    ans_req = str(raw.get("answer_requirements") or "").strip()
+    if ans_req:
+        out["answer_requirements"] = ans_req
+    return out
 
 
 def validate_grading_rubric(rubric: Any) -> List[str]:
@@ -658,7 +691,11 @@ def build_ai_practice_question(data: Dict[str, Any]) -> Dict[str, Any]:
     out.setdefault("options", [])
     out.setdefault("tables", [])
     out.setdefault("formulas", [])
-    out["correct_answer"] = str(raw.get("correct_answer") or "").strip()
+    raw_ca = raw.get("correct_answer")
+    if isinstance(raw_ca, (list, tuple, set)):
+        out["correct_answer"] = ", ".join(str(x).strip() for x in raw_ca if str(x).strip())
+    else:
+        out["correct_answer"] = str(raw_ca or "").strip()
     out["answer_format"] = str(raw.get("answer_format") or "text").strip()
     out.setdefault("numeric_tolerance", None)
     out.setdefault("solution_steps", [])

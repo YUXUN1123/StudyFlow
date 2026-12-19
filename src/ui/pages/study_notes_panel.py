@@ -12,7 +12,25 @@
 
 import difflib
 import html
+import json
+import logging
 from typing import Any, Callable, Dict, List, Optional, Tuple
+
+logger = logging.getLogger(__name__)
+
+
+def _classify_study_note_exception(exc: Exception) -> str:
+    """將未預期例外分類為不含金鑰或機密資訊的使用者友善錯誤訊息。"""
+    msg_low = str(exc or "").lower()
+    if isinstance(exc, TimeoutError) or "timeout" in msg_low or "timed out" in msg_low:
+        return "AI 整理請求逾時，若教材頁數較多，建議改用「指定頁碼範圍」分段整理後再試。"
+    if isinstance(exc, (OSError, PermissionError)) or any(k in msg_low for k in ("save", "write", "disk", "保存", "寫入")):
+        return "筆記保存失敗，請稍後重試或檢查儲存空間狀態。"
+    if isinstance(exc, (json.JSONDecodeError, ValueError, KeyError, TypeError)):
+        return "教材整理資料格式異常（無法解析回應內容），請稍後重試。"
+    if any(k in msg_low for k in ("ocr", "pdf", "fitz", "parse", "解析")):
+        return "教材檔案解析失敗，請確認教材檔案完整且已完成解析後再試。"
+    return f"AI 呼叫或整理過程發生未預期錯誤（{type(exc).__name__}），請稍後重試。"
 
 import gradio as gr
 
@@ -1175,6 +1193,7 @@ class StudyNotesUIController:
         filter_material_id: Optional[str] = None,
         selected_note_id: Optional[str] = None,
         notice_html: str = "",
+        include_editor_payload: bool = True,
         **_ignored: Any,
     ) -> Dict[str, Any]:
         """建立完整教材重點整理面板狀態（直接基於當前使用者教材與筆記，無範圍／全域科目依賴）。"""
@@ -1253,17 +1272,13 @@ class StudyNotesUIController:
             "</div>"
         )
         editor_surface_html = render_rich_document_editor_html("", enabled=False)
+        detail_html = render_note_detail_html(None)
         if bundle is not None:
             edited = bundle.get("user_edited_content")
-            if isinstance(edited, dict) and str(edited.get("markdown") or "").strip():
-                edit_title = str(edited.get("title") or bundle["note"]["title"])
-                edit_markdown = str(edited.get("markdown") or "")
+            if isinstance(edited, dict) and str(edited.get("title") or "").strip():
+                edit_title = str(edited.get("title"))
             else:
                 edit_title = str(bundle["note"]["title"])
-                edit_markdown = build_editable_handout_markdown(bundle) or str(
-                    (bundle.get("structured_content") or {}).get("markdown_snapshot")
-                    or render_structured_note_markdown(bundle.get("structured_content") or {}, title=edit_title)
-                )
             doc_body = render_study_note_document_html(bundle, for_pdf=True, clean_export=False)
             handout_html = (
                 f"<style>{get_academic_document_css()}</style>"
@@ -1271,10 +1286,26 @@ class StudyNotesUIController:
                 'border:1px solid #CBD5E1; border-radius:8px; box-shadow:0 1px 4px rgba(15,23,42,0.05);">'
                 f"{doc_body}</div>"
             )
-            editor_surface_html = render_rich_document_editor_html(
-                markdown_to_editor_html(edit_markdown),
-                enabled=True,
-            )
+            detail_html = render_note_detail_html(bundle)
+            if include_editor_payload:
+                if isinstance(edited, dict) and str(edited.get("markdown") or "").strip():
+                    edit_markdown = str(edited.get("markdown") or "")
+                else:
+                    edit_markdown = build_editable_handout_markdown(bundle) or str(
+                        (bundle.get("structured_content") or {}).get("markdown_snapshot")
+                        or render_structured_note_markdown(bundle.get("structured_content") or {}, title=edit_title)
+                    )
+                editor_surface_html = render_rich_document_editor_html(
+                    markdown_to_editor_html(edit_markdown),
+                    enabled=True,
+                )
+            else:
+                # 整理剛完成時採輕量回傳，避免單次 SSE Payload 過大；使用者切換至編輯器分頁時再延遲載入
+                edit_markdown = ""
+                editor_surface_html = render_rich_document_editor_html(
+                    "<p>已保存筆記，請點擊「載入／重新載入完整編輯內容」以開啟完整所見即所得編輯器。</p>",
+                    enabled=False,
+                )
 
         notes_meta_html = (
             f'<div style="font-size:12px; color:#64748B; margin:4px 0;">'
@@ -1293,7 +1324,7 @@ class StudyNotesUIController:
             "has_pending_refresh": has_pending,
             "has_failed_batches": has_failed_batches,
             "handout_html": handout_html,
-            "detail_html": render_note_detail_html(bundle),
+            "detail_html": detail_html,
             "pending_diff_html": render_pending_refresh_diff_html(bundle) if has_pending else "",
             "edit_title": edit_title,
             "edit_markdown": edit_markdown,
@@ -1422,6 +1453,7 @@ class StudyNotesUIController:
                 filter_material_id=MATERIAL_ALL_FILTER_VAL,
                 selected_note_id=nid,
                 notice_html=_render_notice_html(msg, lvl),
+                include_editor_payload=False,
             )
         except StudyNoteServiceError as exc:
             return self.build_panel_view(
@@ -1429,6 +1461,60 @@ class StudyNotesUIController:
                 filter_material_id=filter_material_id,
                 notice_html=_render_notice_html(f"教材重點整理失敗：{exc}", "error"),
             )
+        except Exception as exc:
+            logger.exception("[StudyNotes] handle_generate_note 未預期例外 (%s)", type(exc).__name__)
+            friendly = _classify_study_note_exception(exc)
+            return self.build_panel_view(
+                selected_material_ids=sel_mids,
+                filter_material_id=filter_material_id,
+                notice_html=_render_notice_html(f"教材重點整理失敗：{friendly}", "error"),
+            )
+
+    def handle_load_editor(self, selected_note_id: Optional[str]) -> Dict[str, Any]:
+        """延遲載入指定筆記的完整編輯器 HTML 與 Markdown 原文（避免整理完成時一次回傳過大 Payload）。"""
+        nid = str(selected_note_id or "").strip()
+        if not nid:
+            return {
+                "edit_title": "",
+                "edit_markdown": "",
+                "editor_surface_html": render_rich_document_editor_html("", enabled=False),
+                "has_note": False,
+                "notice_html": _render_notice_html("請先選取或建立一份筆記後再開啟編輯器。", "warning"),
+            }
+        try:
+            bundle = self.note_service.get_note(
+                nid,
+                owner_user_id=self.owner_user_id,
+                enforce_workspace=False,
+            )
+        except StudyNoteServiceError as exc:
+            return {
+                "edit_title": "",
+                "edit_markdown": "",
+                "editor_surface_html": render_rich_document_editor_html("", enabled=False),
+                "has_note": False,
+                "notice_html": _render_notice_html(f"載入編輯器失敗：{exc}", "error"),
+            }
+        edited = bundle.get("user_edited_content")
+        if isinstance(edited, dict) and str(edited.get("markdown") or "").strip():
+            edit_title = str(edited.get("title") or bundle["note"]["title"])
+            edit_markdown = str(edited.get("markdown") or "")
+        else:
+            edit_title = str(bundle["note"]["title"])
+            edit_markdown = build_editable_handout_markdown(bundle) or str(
+                (bundle.get("structured_content") or {}).get("markdown_snapshot")
+                or render_structured_note_markdown(bundle.get("structured_content") or {}, title=edit_title)
+            )
+        return {
+            "edit_title": edit_title,
+            "edit_markdown": edit_markdown,
+            "editor_surface_html": render_rich_document_editor_html(
+                markdown_to_editor_html(edit_markdown),
+                enabled=True,
+            ),
+            "has_note": True,
+            "notice_html": "",
+        }
 
     def handle_save_edit(
         self,
@@ -2041,13 +2127,15 @@ def render_study_notes_panel(
                     with gr.Accordion("檢視原始結構化重點、品質報告與逐條教材摘錄對照", open=False):
                         note_detail_html = gr.HTML(value=init_v["detail_html"])
 
-                with gr.Tab("講義文件編輯器（所見即所得）"):
-                    gr.HTML(
-                        '<div style="font-size:12.5px; color:#475569; margin-bottom:6px;">'
-                        '直接於下方文件紙張編輯標題、段落、粗體、斜體、條列、表格與數學公式（點擊任意數學公式即可修改）。'
-                        '儲存後將建立新版本，<b>絕不覆蓋原始 AI 整理內容</b>，且匯出 PDF 會自動使用您最新保存的講義內容。'
-                        "</div>"
-                    )
+                with gr.Tab("講義文件編輯器（所見即所得）") as editor_tab:
+                    with gr.Row():
+                        gr.HTML(
+                            '<div style="font-size:12.5px; color:#475569; margin-bottom:6px;">'
+                            '直接於下方文件紙張編輯標題、段落、粗體、斜體、條列、表格與數學公式（點擊任意數學公式即可修改）。'
+                            '儲存後將建立新版本，<b>絕不覆蓋原始 AI 整理內容</b>，且匯出 PDF 會自動使用您最新保存的講義內容。'
+                            "</div>"
+                        )
+                        load_editor_btn = gr.Button("載入／重新載入完整編輯內容", variant="secondary", scale=0)
                     edit_title_in = gr.Textbox(
                         label="講義標題",
                         value=init_v["edit_title"],
@@ -2173,12 +2261,30 @@ def render_study_notes_panel(
 
         def _run_for_ident(ident, action_fn, *, reset_materials: bool = False):
             from src.data.user_storage_context import user_storage_scopes
-            if not isinstance(ident, dict):
-                return _pack(_empty_view(), reset_materials=True)
-            bound_ctrl = ctrl.bind_for_identity(ident)
-            with user_storage_scopes(ident):
-                view = action_fn(bound_ctrl)
-            return _pack(view, reset_materials=reset_materials)
+            has_valid_ident = isinstance(ident, dict) and bool(
+                (ident.get("is_authenticated") and str(ident.get("user_id") or "").strip())
+                or (not ident.get("is_authenticated") and str(ident.get("guest_session_id") or "").strip())
+            )
+            if not has_valid_ident:
+                ev = _empty_view()
+                ev["notice_html"] = _render_notice_html(
+                    "使用者身分初始化失敗，請重新整理頁面後再試。",
+                    "error",
+                )
+                return _pack(ev, reset_materials=True)
+            try:
+                bound_ctrl = ctrl.bind_for_identity(ident)
+                with user_storage_scopes(ident):
+                    view = action_fn(bound_ctrl)
+                return _pack(view, reset_materials=reset_materials)
+            except Exception as exc:
+                logger.exception("[StudyNotes] _run_for_ident 未預期例外 (%s)", type(exc).__name__)
+                ev = _empty_view()
+                ev["notice_html"] = _render_notice_html(
+                    f"教材重點整理操作發生異常：{_classify_study_note_exception(exc)}",
+                    "error",
+                )
+                return _pack(ev, reset_materials=reset_materials)
 
         def _make_progress_cb(progress_obj):
             def _cb(step: int, total: int, desc: str = ""):
@@ -2306,6 +2412,42 @@ def render_study_notes_panel(
             fn=ctrl.render_shared_ai_banner_html,
             inputs=[local_ai_sid_state],
             outputs=[shared_ai_banner_html],
+            show_progress="hidden",
+        )
+
+        def _on_load_editor(nid, ident):
+            from src.data.user_storage_context import user_storage_scopes
+            has_valid_ident = isinstance(ident, dict) and bool(
+                (ident.get("is_authenticated") and str(ident.get("user_id") or "").strip())
+                or (not ident.get("is_authenticated") and str(ident.get("guest_session_id") or "").strip())
+            )
+            if not has_valid_ident:
+                return (
+                    gr.update(value="", interactive=False),
+                    gr.update(value="", interactive=False),
+                    render_rich_document_editor_html("", enabled=False),
+                    _render_notice_html("使用者身分初始化失敗，請重新整理頁面後再試。", "error"),
+                )
+            bound_ctrl = ctrl.bind_for_identity(ident)
+            with user_storage_scopes(ident):
+                ed = bound_ctrl.handle_load_editor(nid)
+            return (
+                gr.update(value=ed["edit_title"], interactive=ed["has_note"]),
+                gr.update(value=ed["edit_markdown"], interactive=ed["has_note"]),
+                ed["editor_surface_html"],
+                ed["notice_html"],
+            )
+
+        editor_tab.select(
+            fn=_on_load_editor,
+            inputs=[note_list_dd, local_ident_state],
+            outputs=[edit_title_in, edit_markdown_in, editor_surface_html, notice_html],
+            show_progress="hidden",
+        )
+        load_editor_btn.click(
+            fn=_on_load_editor,
+            inputs=[note_list_dd, local_ident_state],
+            outputs=[edit_title_in, edit_markdown_in, editor_surface_html, notice_html],
             show_progress="hidden",
         )
 
