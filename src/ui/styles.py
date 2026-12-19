@@ -613,32 +613,47 @@ footer {
         width: 260px !important;
         box-sizing: border-box !important;
         height: 100vh !important;
+        height: 100dvh !important;
         max-height: 100vh !important;
+        max-height: 100dvh !important;
         display: flex !important;
         flex-direction: column !important;
-        justify-content: space-between !important;
-        overflow-x: hidden !important;
-        overflow-y: auto !important;
+        justify-content: flex-start !important;
+        gap: 8px !important;
+        overflow: hidden !important;
         z-index: 40 !important;
+    }
+    .main-wrapper > .sf-sidebar-col > .sidebar-panel {
+        flex: 1 1 auto !important;
+        min-height: 0 !important;
+        display: flex !important;
+        flex-direction: column !important;
+        overflow: hidden !important;
+        gap: 8px !important;
+    }
+    .main-wrapper > .sf-sidebar-col > .sidebar-panel > .brand-home-btn {
+        flex: 0 0 auto !important;
+    }
+    .main-wrapper > .sf-sidebar-col .sf-nav-list {
+        flex: 1 1 auto !important;
+        min-height: 0 !important;
+        overflow-y: auto !important;
+        overflow-x: hidden !important;
+        gap: 4px !important;
+    }
+    .main-wrapper > .sf-sidebar-col > .sf-sidebar-bottom-row {
+        flex: 0 0 auto !important;
+        margin-top: auto !important;
     }
     .main-wrapper > .sf-main-content {
         margin-left: 260px !important;
         width: calc(100% - 260px) !important;
         min-width: 0 !important;
         background: #F8FAFC !important;
+        flex: 1 1 0% !important;
     }
     .sf-mobile-nav-toggle {
         display: none !important;
-    }
-        flex: 0 0 248px !important;
-        width: 248px !important;
-        max-width: 248px !important;
-        min-width: 220px !important;
-    }
-    .main-wrapper > .sf-main-content {
-        flex: 1 1 0% !important;
-        min-width: 0 !important;
-        width: auto !important;
     }
 }
 
@@ -679,11 +694,6 @@ footer {
     .sf-sidebar-col:not(.sf-mobile-open) .sf-account-entry,
     .sf-sidebar-col:not(.sf-mobile-open) .sf-sys-status {
         display: none !important;
-    }
-        flex: 1 1 100% !important;
-        width: 100% !important;
-        max-width: 100% !important;
-        min-width: 0 !important;
     }
 }
 
