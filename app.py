@@ -784,6 +784,75 @@ def create_fastapi_app(
             content_disposition_type="inline",
         )
 
+    @fastapi_app.get("/api/exams/{exam_id}/preview")
+    def preview_user_exam(exam_id: str, request: Request):
+        """經伺服器端 Session 驗證的考卷原始檔案預覽路由（嚴格隔離使用者與訪客，絕不放寬全域目錄）。"""
+        import os
+        from fastapi.responses import FileResponse
+        from src.data.exam_service import ExamService, exam_storage_scope
+        from src.data.user_storage_context import UserStorageContext
+
+        eid = str(exam_id or "").strip()
+        if not eid or "/" in eid or "\\" in eid or ".." in eid:
+            return JSONResponse({"detail": "Invalid exam_id"}, status_code=400)
+
+        # 1. 嚴格從伺服器端 Cookie 解析身分（優先 Google Session，其次已簽章 Guest Session）
+        session_token = request.cookies.get(SESSION_COOKIE_NAME)
+        verified_user = svc.verify_session_token(session_token)
+        if verified_user and isinstance(verified_user.get("user"), dict):
+            ident = {
+                "is_authenticated": True,
+                "user_id": str(verified_user["user"].get("user_id") or ""),
+            }
+        else:
+            guest_cookie = request.cookies.get(GUEST_COOKIE_NAME)
+            gid = svc.verify_guest_token(guest_cookie) if guest_cookie else ""
+            if not gid:
+                return JSONResponse({"detail": "Authentication or valid guest session required"}, status_code=403)
+            ident = {"is_authenticated": False, "guest_session_id": gid}
+
+        # 2. 建立目前身分專屬儲存上下文並驗證檔案嚴格位於該身分 exams 目錄內
+        try:
+            ctx = UserStorageContext.from_identity(ident, base_data_dir=base_data_dir)
+            exam_dir = ctx.get_path("exams", ensure_dir=True)
+        except ValueError:
+            return JSONResponse({"detail": "Forbidden"}, status_code=403)
+
+        with exam_storage_scope(exam_dir):
+            records = ExamService.get_all_exams()
+            target = next((r for r in records if str(r.get("id", "")) == eid), None)
+
+        if not target:
+            return JSONResponse({"detail": "Exam not found"}, status_code=404)
+
+        fp = str(target.get("file_path") or "").strip()
+        if not fp:
+            return JSONResponse({"detail": "File not found"}, status_code=404)
+
+        try:
+            safe_fp = ctx.ensure_within_root(fp)
+        except ValueError:
+            return JSONResponse({"detail": "Forbidden path"}, status_code=403)
+
+        real_exam_dir = os.path.realpath(exam_dir)
+        real_safe_fp = os.path.realpath(safe_fp)
+        try:
+            if os.path.commonpath([real_exam_dir, real_safe_fp]) != real_exam_dir:
+                return JSONResponse({"detail": "Forbidden path"}, status_code=403)
+        except ValueError:
+            return JSONResponse({"detail": "Forbidden path"}, status_code=403)
+
+        if not os.path.isfile(safe_fp):
+            return JSONResponse({"detail": "File not found"}, status_code=404)
+
+        ext = os.path.splitext(safe_fp)[1].lower()
+        media_type = "application/pdf" if ext == ".pdf" else "application/octet-stream"
+        return FileResponse(
+            path=safe_fp,
+            media_type=media_type,
+            content_disposition_type="inline",
+        )
+
     # ==================== Web Push 階段 2：Service Worker、PWA Manifest 與推播 API ====================
     import os as _os
     from fastapi.responses import FileResponse as _FileResponse, Response as _Response

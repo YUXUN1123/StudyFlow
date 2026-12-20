@@ -987,6 +987,7 @@ def render_exams_page(
             with gr.Row():
                 analysis_group_dropdown = gr.Dropdown(
                     label="選擇分析目標 (科目 - 授課教師) *",
+                    info="尚無可分析的考題，請先於上方上傳考卷並設定科目與授課教師",
                     choices=initial_group_choices,
                     value=default_group,
                     interactive=True,
@@ -1312,10 +1313,9 @@ def render_exams_page(
             edit_year = year if (year and year != "未註明") else auto_info.get("year", "")
             edit_type = exam_type if exam_type else auto_info.get("exam_type", "期中考")
 
-            # 構建原始考卷預覽 HTML (URL 編碼絕對路徑)
+            # 構建原始考卷預覽 HTML（使用經 Cookie 驗證的 /api/exams/{exam_id}/preview 路由）
             if ext == ".pdf":
-                norm_path = os.path.abspath(file_path).replace("\\", "/")
-                encoded_path = quote(norm_path, safe="/:")
+                safe_exam_id = quote(str(record_id or ""), safe="")
                 pdf_preview_content = f"""
                 <div style="width: 100%; border-radius: 8px; overflow: hidden; border: 1px solid #CBD5E1; background: #525659;">
                     <div style="padding: 8px 14px; background: #1E293B; color: #F8FAFC; font-size: 13px; display: flex; justify-content: space-between; align-items: center;">
@@ -1323,7 +1323,7 @@ def render_exams_page(
                         <span style="font-size: 12px; color: #94A3B8;">支援原生翻頁、縮放與跳頁</span>
                     </div>
                     <iframe 
-                        src="/gradio_api/file={encoded_path}#view=FitH" 
+                        src="/api/exams/{safe_exam_id}/preview#view=FitH" 
                         width="100%" 
                         height="650px" 
                         style="border: none; display: block;"
@@ -1520,8 +1520,36 @@ def render_exams_page(
                 return fn(*args[:-1])
             return _wrapped
 
+        def _build_analysis_target_updates():
+            """依據目前身分的考題資料，重建「科目 - 授課教師」與篩選下拉選單更新物件。"""
+            groups = AnalysisService.get_subject_teacher_groups()
+            group_choices = [g["label"] for g in groups]
+            if group_choices:
+                def_group = group_choices[0]
+                fg = groups[0]
+                opts = AnalysisService.get_filter_options(fg["subject"], fg["teacher"])
+                return (
+                    gr.update(choices=group_choices, value=def_group, info=""),
+                    gr.update(choices=opts["years"], value="全部學年度"),
+                    gr.update(choices=opts["exam_types"], value="全部考試類型"),
+                )
+            return (
+                gr.update(
+                    choices=[],
+                    value=None,
+                    info="尚無可分析的考題，請先於上方上傳考卷並設定科目與授課教師",
+                ),
+                gr.update(choices=["全部學年度"], value="全部學年度"),
+                gr.update(choices=["全部考試類型"], value="全部考試類型"),
+            )
+
         # 綁定上傳按鈕
-        _scoped_upload = _scoped_exam(handle_upload)
+        def _handle_upload_with_targets(f, s, t, y, et):
+            res = handle_upload(f, s, t, y, et)
+            g_upd, y_upd, t_upd = _build_analysis_target_updates()
+            return (*res, g_upd, y_upd, t_upd)
+
+        _scoped_upload = _scoped_exam(_handle_upload_with_targets)
 
         def _on_upload_exam_with_reminder(f, s, t, y, et, ident, cur_saved_tok):
             res = _scoped_upload(f, s, t, y, et, ident)
@@ -1532,7 +1560,10 @@ def render_exams_page(
         upload_btn.click(
             fn=_on_upload_exam_with_reminder,
             inputs=[file_input, subject_input, teacher_input, year_input, exam_type_input, local_ident_state, local_saved_tok],
-            outputs=[status_output, status_output, table_output, target_dropdown, file_input, subject_input, teacher_input, year_input, local_saved_tok]
+            outputs=[
+                status_output, status_output, table_output, target_dropdown, file_input, subject_input, teacher_input, year_input,
+                analysis_group_dropdown, analysis_year_dropdown, analysis_type_dropdown, local_saved_tok,
+            ]
         )
 
         # 綁定載入考題內容按鈕 (輸出增加基本資訊 4 個編輯欄位)
@@ -1545,11 +1576,19 @@ def render_exams_page(
             ]
         )
 
-        # 綁定基本資訊儲存修改按鈕
+        # 綁定基本資訊儲存修改按鈕（同步刷新分析目標下拉選單）
+        def _handle_save_meta_with_targets(record_id, subject, teacher, year, exam_type):
+            res = handle_save_meta(record_id, subject, teacher, year, exam_type)
+            g_upd, y_upd, t_upd = _build_analysis_target_updates()
+            return (*res, g_upd, y_upd, t_upd)
+
         save_meta_btn.click(
-            fn=_scoped_exam(handle_save_meta),
+            fn=_scoped_exam(_handle_save_meta_with_targets),
             inputs=[target_dropdown, edit_subject_input, edit_teacher_input, edit_year_input, edit_exam_type_input, local_ident_state],
-            outputs=[edit_meta_status, edit_meta_status, table_output, target_dropdown]
+            outputs=[
+                edit_meta_status, edit_meta_status, table_output, target_dropdown,
+                analysis_group_dropdown, analysis_year_dropdown, analysis_type_dropdown,
+            ]
         )
 
         # 綁定開始辨識題目按鈕
@@ -1566,11 +1605,19 @@ def render_exams_page(
             outputs=[text_mode_container, original_mode_container]
         )
 
-        # 綁定刪除按鈕
+        # 綁定刪除按鈕（同步刷新分析目標下拉選單）
+        def _handle_delete_with_targets(record_id):
+            res = handle_delete(record_id)
+            g_upd, y_upd, t_upd = _build_analysis_target_updates()
+            return (*res, g_upd, y_upd, t_upd)
+
         delete_btn.click(
-            fn=_scoped_exam(handle_delete),
+            fn=_scoped_exam(_handle_delete_with_targets),
             inputs=[target_dropdown, local_ident_state],
-            outputs=[parse_status_banner, parse_status_banner, table_output, target_dropdown, pdf_viewer_html, exam_text_display, questions_display_html]
+            outputs=[
+                parse_status_banner, parse_status_banner, table_output, target_dropdown, pdf_viewer_html, exam_text_display, questions_display_html,
+                analysis_group_dropdown, analysis_year_dropdown, analysis_type_dropdown,
+            ]
         )
 
         # 綁定清空按鈕
@@ -1696,22 +1743,13 @@ def render_exams_page(
                     teacher_style_controller.service = TeacherStyleService(repository=ts_repo)
             with exam_storage_scope(dirs["exams_dir"]):
                 rows, choices = _format_exam_table_data()
-                groups = AnalysisService.get_subject_teacher_groups()
-                group_choices = [g["label"] for g in groups]
-                def_group = group_choices[0] if group_choices else None
-                years = ["全部學年度"]
-                types = ["全部考試類型"]
-                if groups:
-                    fg = groups[0]
-                    opts = AnalysisService.get_filter_options(fg["subject"], fg["teacher"])
-                    years = opts["years"]
-                    types = opts["exam_types"]
+                group_upd, year_upd, type_upd = _build_analysis_target_updates()
             return (
                 rows,
                 gr.update(choices=choices, value=None),
-                gr.update(choices=group_choices, value=def_group),
-                gr.update(choices=years, value="全部學年度"),
-                gr.update(choices=types, value="全部考試類型"),
+                group_upd,
+                year_upd,
+                type_upd,
                 empty_pdf,
                 "",
                 empty_questions,
