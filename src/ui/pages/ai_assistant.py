@@ -3356,12 +3356,12 @@ def render_ai_assistant_page(
                     auth_identity_state=auth_identity_state,
                 )
 
-            with gr.Tab("快速複習卡（Flashcards）", id="flashcards"):
+            with gr.Tab("快速複習卡（Flashcards）", id="flashcards") as flashcards_tab:
                 from src.ui.pages.flashcards_panel import render_flashcards_panel
 
                 render_flashcards_panel(
                     auth_identity_state=auth_identity_state,
-                    page_enter_token=page_enter_token,
+                    tab_component=flashcards_tab,
                 )
 
         # ===== 事件綁定 =====

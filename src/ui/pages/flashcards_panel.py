@@ -157,6 +157,7 @@ def render_flashcards_panel(
     *,
     auth_identity_state: Optional[gr.State] = None,
     page_enter_token: Optional[gr.State] = None,
+    tab_component: Optional[gr.Tab] = None,
 ):
     """渲染快速複習卡（Flashcards）面板。"""
     local_ident_state = auth_identity_state if auth_identity_state is not None else gr.State(value=None)
@@ -421,10 +422,10 @@ def render_flashcards_panel(
     )
     gen_wrong_btn.click(fn=on_gen_wrong, inputs=[local_ident_state, subj_filter_dd, chap_filter_dd], outputs=deck_outputs)
 
-    flip_btn.click(fn=on_flip, inputs=[deck_state, idx_state, flipped_state], outputs=[flipped_state, card_stage_html], show_progress="hidden")
-    prev_btn.click(fn=on_step(-1), inputs=[deck_state, idx_state], outputs=[idx_state, flipped_state, card_stage_html], show_progress="hidden")
-    next_btn.click(fn=on_step(1), inputs=[deck_state, idx_state], outputs=[idx_state, flipped_state, card_stage_html], show_progress="hidden")
-    random_btn.click(fn=on_random, inputs=[deck_state, idx_state], outputs=[idx_state, flipped_state, card_stage_html], show_progress="hidden")
+    flip_btn.click(fn=on_flip, inputs=[deck_state, idx_state, flipped_state], outputs=[flipped_state, card_stage_html], show_progress="hidden", queue=False)
+    prev_btn.click(fn=on_step(-1), inputs=[deck_state, idx_state], outputs=[idx_state, flipped_state, card_stage_html], show_progress="hidden", queue=False)
+    next_btn.click(fn=on_step(1), inputs=[deck_state, idx_state], outputs=[idx_state, flipped_state, card_stage_html], show_progress="hidden", queue=False)
+    random_btn.click(fn=on_random, inputs=[deck_state, idx_state], outputs=[idx_state, flipped_state, card_stage_html], show_progress="hidden", queue=False)
 
     mark_learning_btn.click(fn=_make_review_handler("learning"), inputs=[local_ident_state, deck_state, idx_state, subj_filter_dd, chap_filter_dd], outputs=deck_outputs, show_progress="hidden")
     mark_mastered_btn.click(fn=_make_review_handler("mastered"), inputs=[local_ident_state, deck_state, idx_state, subj_filter_dd, chap_filter_dd], outputs=deck_outputs, show_progress="hidden")
@@ -435,6 +436,7 @@ def render_flashcards_panel(
         inputs=[deck_state, idx_state],
         outputs=[edit_card_id_state, edit_subj_tb, edit_chap_tb, edit_q_tb, edit_a_tb, notice_html],
         show_progress="hidden",
+        queue=False,
     )
     save_edit_btn.click(
         fn=on_save_edit,
@@ -449,7 +451,14 @@ def render_flashcards_panel(
         show_progress="hidden",
     )
 
-    if page_enter_token is not None:
+    if tab_component is not None:
+        tab_component.select(
+            fn=on_page_enter,
+            inputs=[local_ident_state],
+            outputs=[mat_dd, note_dd, *deck_outputs],
+            show_progress="hidden",
+        )
+    elif page_enter_token is not None:
         page_enter_token.change(
             fn=on_page_enter,
             inputs=[local_ident_state],

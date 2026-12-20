@@ -2589,7 +2589,8 @@ def render_study_notes_panel(
             fn=lambda: (gr.update(visible=False), "", None),
             inputs=[],
             outputs=[delete_confirm_row, delete_confirm_html, pending_delete_id_state],
-            trigger_mode="once",
+            show_progress="hidden",
+            queue=False,
         )
         confirm_delete_btn.click(
             fn=lambda mids, fmat, pdid, ident: _run_for_ident(

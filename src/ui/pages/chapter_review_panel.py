@@ -2663,7 +2663,8 @@ def render_chapter_review_panel(
             fn=lambda: (gr.update(visible=False), "", None),
             inputs=[],
             outputs=[delete_confirm_row, delete_confirm_html, pending_delete_id_state],
-            trigger_mode="once",
+            show_progress="hidden",
+            queue=False,
         )
 
         confirm_delete_btn.click(
