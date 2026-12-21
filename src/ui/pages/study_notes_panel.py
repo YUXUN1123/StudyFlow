@@ -33,6 +33,7 @@ def _classify_study_note_exception(exc: Exception) -> str:
     return f"AI 呼叫或整理過程發生未預期錯誤（{type(exc).__name__}），請稍後重試。"
 
 import gradio as gr
+from src.utils.time_utils import render_local_time_html
 
 from src.data.document_editor_codec import (
     build_editable_handout_markdown,
@@ -720,8 +721,8 @@ def render_note_detail_html(
         f"範圍：{note.get('scope_label') or '教材整理'}",
         f"關聯教材：{len(note.get('material_ids') or [])} 份",
         f"批次：{ai_info.get('successful_batches', 0)}/{ai_info.get('batch_count', 0)} 批雲端成功",
-        f"更新：{_fmt_time(note.get('updated_at'))}",
     ]
+    updated_html = render_local_time_html(note.get("updated_at"))
 
     structured_html = _render_structured_sections_html(
         sc, is_partial_or_fallback=(gen_mode != "cloud_ai")
@@ -733,7 +734,7 @@ def render_note_detail_html(
         else:
             rendered_user_md = markdown_renderer(edited["markdown"])
         edit_note_line = (
-            f'<div style="font-size:12px; color:#64748B; margin-bottom:8px;">編輯備註：{_esc(edited.get("edit_note"))}（{_esc(_fmt_time(edited.get("edited_at")))}）</div>'
+            f'<div style="font-size:12px; color:#64748B; margin-bottom:8px;">編輯備註：{_esc(edited.get("edit_note"))}（{render_local_time_html(edited.get("edited_at"))}）</div>'
             if edited.get("edit_note")
             else ""
         )
@@ -765,7 +766,7 @@ def render_note_detail_html(
         f'<div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">'
         f'{_render_generation_badge_html(gen_mode, gen_status)}{edited_badge}{pending_badge}</div>'
         "</div>"
-        f'<div style="font-size:12px; color:#64748B; margin-bottom:6px;">{_esc(" ｜ ".join(meta_bits))}</div>'
+        f'<div style="font-size:12px; color:#64748B; margin-bottom:6px;">{_esc(" ｜ ".join(meta_bits))} ｜ 更新：{updated_html}</div>'
         f"{notice_banner}{failed_html}{body_html}"
         "</div>"
     )
@@ -817,7 +818,7 @@ def render_pending_refresh_diff_html(bundle: Optional[Dict[str, Any]]) -> str:
         f'{_render_generation_badge_html(pending.get("generation_mode", "local_rule_fallback"), pending.get("generation_status", "completed"))}'
         "</div>"
         f'<div style="font-size:12px; color:#78350F; margin-bottom:8px;">'
-        f'產生時間：{_esc(_fmt_time(pending.get("generated_at")))} ｜ '
+        f'產生時間：{render_local_time_html(pending.get("generated_at"))} ｜ '
         f'新版本已驗證來源數：{len(new_sc.get("source_citations") or [])} 筆 ｜ '
         f'提示：{_esc(pending.get("generation_notice") or "")}</div>'
         '<div style="max-height:260px; overflow-y:auto; background:#FFFFFF; border:1px solid #E2E8F0; border-radius:6px; padding:6px;">'

@@ -15,6 +15,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 import gradio as gr
 
+from src.utils.time_utils import render_local_time_html
 from src.data.flashcard_service import (
     FlashcardService,
     REVIEW_STATUS_LABELS,
@@ -77,7 +78,7 @@ def _render_card_stage_html(
     status_code = str(card.get("review_status") or "new")
     status_lbl = REVIEW_STATUS_LABELS.get(status_code, "未複習")
     review_cnt = int(card.get("review_count") or 0)
-    last_rev = str(card.get("last_reviewed_at") or "")[:16].replace("T", " ") or "尚未複習"
+    last_rev = render_local_time_html(card.get("last_reviewed_at"), empty_text="尚未複習")
     mod_badge = (
         ' <span style="padding:2px 7px;border-radius:999px;background:#EFF6FF;color:#1D4ED8;font-size:11px;font-weight:600;">已手動編輯（受保護）</span>'
         if card.get("user_modified")

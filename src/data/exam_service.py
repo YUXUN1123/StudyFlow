@@ -12,6 +12,7 @@ import json
 import uuid
 import shutil
 from datetime import datetime
+from src.utils.time_utils import utc_now_iso
 from typing import List, Dict, Any, Optional
 import contextvars
 from contextlib import contextmanager
@@ -146,7 +147,7 @@ class ExamService:
                 "teacher": teacher.strip() if teacher else "未指定",
                 "year": str(year).strip() if year else "未註明",
                 "exam_type": exam_type if exam_type else "期中考",
-                "created_at": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                "created_at": utc_now_iso()
             }
             current_records.append(record)
             saved_count += 1

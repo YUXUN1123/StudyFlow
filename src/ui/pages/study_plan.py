@@ -19,6 +19,7 @@ from datetime import date, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 import gradio as gr
+from src.utils.time_utils import render_local_time_html
 
 logger = logging.getLogger(__name__)
 
@@ -2155,7 +2156,7 @@ class StudyPlanUIController:
             if reasons
             else ""
         )
-        comp_note = f"<br>完成時間：{_esc(_fmt_time(task.get('completed_at')))}" if task.get("completed_at") else ""
+        comp_note = f"<br>完成時間：{render_local_time_html(task.get('completed_at'))}" if task.get("completed_at") else ""
         wrong_note = f"<br>關聯錯題數：{len(task.get('related_wrong_ids') or [])} 題" if task.get("related_wrong_ids") else ""
         formal_tax_tag = (
             ' <span style="padding:1px 6px; border-radius:4px; font-size:11px; background:#EFF6FF; color:#1D4ED8;">已綁定正式分類</span>'
@@ -2215,7 +2216,7 @@ class StudyPlanUIController:
                 f'<div style="padding:10px 12px; background:#FFFFFF; border:1px solid #E2E8F0; border-radius:8px; margin-bottom:8px;">'
                 f'<div style="display:flex; justify-content:space-between; font-size:12.5px; font-weight:700; color:#0F172A;">'
                 f'<span>v{h.get("version_before")} → v{h.get("version_after")}</span>'
-                f'<span style="font-weight:400; color:#64748B;">{_esc(_fmt_time(h.get("timestamp")))} · 保留已完成 {int(h.get("preserved_completed_count", 0))} 筆</span></div>'
+                f'<span style="font-weight:400; color:#64748B;">{render_local_time_html(h.get("timestamp"))} · 保留已完成 {int(h.get("preserved_completed_count", 0))} 筆</span></div>'
                 f'<div style="font-size:12.5px; color:#334155; margin-top:4px;">調整原因：{_esc(h.get("reason"))}</div>'
                 f"{details_ul}</div>"
             )

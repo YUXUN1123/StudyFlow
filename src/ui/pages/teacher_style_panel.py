@@ -16,6 +16,7 @@ import html
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import gradio as gr
+from src.utils.time_utils import render_local_time_html
 
 from src.data.exam_service import ExamService
 from src.data.llm_client import LLMClient
@@ -359,7 +360,7 @@ def render_teacher_style_result_html(
     history_html = ""
     if history:
         h_items = "".join(
-            f'<li><strong>v{int(h.get("version", 0))}</strong>（{_esc(_fmt_time(h.get("analyzed_at")))} · '
+            f'<li><strong>v{int(h.get("version", 0))}</strong>（{render_local_time_html(h.get("analyzed_at"))} · '
             f'{int(h.get("exam_count", 0))} 份考卷 / {int(h.get("total_questions", 0))} 題 · {_esc(h.get("analysis_mode"))}）：'
             f'{_esc(h.get("change_summary") or "歷史快照")}</li>'
             for h in reversed(history[-6:])
@@ -381,7 +382,7 @@ def render_teacher_style_result_html(
                 </div>
                 <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
                     {cache_note}
-                    <span style="font-size:11.5px; color:#475569;">更新時間：{_esc(_fmt_time(meta.get('analyzed_at') or p.get('updated_at')))}</span>
+                    <span style="font-size:11.5px; color:#475569;">更新時間：{render_local_time_html(meta.get('analyzed_at') or p.get('updated_at'))}</span>
                 </div>
             </div>
             <div style="font-size:12.5px; color:#334155; margin-top:6px;">

@@ -27,6 +27,7 @@ import uuid
 from typing import Any, Dict, List, Optional, Tuple
 
 import gradio as gr
+from src.utils.time_utils import render_local_time_html
 
 logger = logging.getLogger(__name__)
 
@@ -569,7 +570,7 @@ def render_wrong_question_detail_html(
             b_desc = " / ".join(x for x in (b.get("subject"), b.get("chapter_name"), "、".join(b.get("concepts") or [])) if x) or "未分類"
             a_desc = " / ".join(x for x in (a.get("subject"), a.get("chapter_name"), "、".join(a.get("concepts") or [])) if x) or "未分類"
             h_lis.append(
-                f'<li>{_esc(_format_short_time(h.get("updated_at")))}：{_esc(b_desc)} → <strong>{_esc(a_desc)}</strong></li>'
+                f'<li>{render_local_time_html(h.get("updated_at"))}：{_esc(b_desc)} → <strong>{_esc(a_desc)}</strong></li>'
             )
         cls_hist_html = (
             '<details style="margin-top:12px; padding:8px 12px; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; font-size:12px; color:#475569;">'
@@ -600,7 +601,7 @@ def render_wrong_question_detail_html(
             <span><strong>考點／概念：</strong>{_esc(topic)}</span>
             <span><strong>累計答錯：</strong>{wrong_count} 次</span>
             <span><strong>重練次數：</strong>{retry_count} 次</span>
-            <span><strong>最近作答時間：</strong>{_esc(last_time)}</span>
+            <span><strong>最近作答時間：</strong>{render_local_time_html(wrong_item.get("last_practiced_at") or wrong_item.get("last_wrong_at") or wrong_item.get("updated_at"))}</span>
         </div>
 
         <div style="font-size:12.5px; font-weight:700; color:#334155; margin-bottom:6px;">題目內容</div>
@@ -652,12 +653,12 @@ def render_needs_review_detail_html(
     if len(chain) > 1:
         chain_items = []
         for idx, ch in enumerate(chain, start=1):
-            ch_time = _format_short_time(ch.get("created_at") or ch.get("answered_at"))
+            ch_time_html = render_local_time_html(ch.get("created_at") or ch.get("answered_at"))
             ch_st = "待複核 (needs_review)" if ch.get("status") == "needs_review" else f"已批改 ({ch.get('status')})"
             ch_reason = str(ch.get("review_reason") or "").strip()
             reason_suffix = f" · {_esc(ch_reason[:80])}" if ch_reason else ""
             chain_items.append(
-                f"<li>第 {idx} 次（{_esc(ch_time)}）：<strong>{_esc(ch_st)}</strong>{reason_suffix}</li>"
+                f"<li>第 {idx} 次（{ch_time_html}）：<strong>{_esc(ch_st)}</strong>{reason_suffix}</li>"
             )
         chain_html = (
             '<div style="margin-top:12px; padding:10px 12px; background:#F8FAFC; border:1px solid #E2E8F0; border-radius:8px; font-size:12px; color:#475569;">'
@@ -676,7 +677,7 @@ def render_needs_review_detail_html(
                 <span style="padding:3px 9px; border-radius:6px; font-size:12px; font-weight:600; background:#F1F5F9; color:#334155;">{_esc(q_type)}</span>
                 {f'<span style="padding:3px 9px; border-radius:6px; font-size:12px; font-weight:600; background:#F8FAFC; border:1px solid #CBD5E1; color:#334155;">難度：{_esc(difficulty)}</span>' if difficulty else ''}
             </div>
-            <div style="font-size:12px; color:#64748B;">{_esc(scope_text)} · {_esc(created_time)}</div>
+            <div style="font-size:12px; color:#64748B;">{_esc(scope_text)} · {render_local_time_html(record.get("created_at") or record.get("answered_at"))}</div>
         </div>
 
         <div style="padding:10px 12px; background:#FFFBEB; border:1px solid #FDE68A; border-radius:8px; font-size:12.5px; color:#92400E; margin-bottom:12px;">

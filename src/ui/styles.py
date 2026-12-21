@@ -495,6 +495,135 @@ LIGHT_MODE_HEAD = """
     });
 })();
 </script>
+<script>
+(function () {
+    if (window.StudyFlowTime) return;
+
+    function formatIso(iso, fmt, timeZone) {
+        if (!iso) return "";
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return iso;
+        var opts = { hour12: false };
+        if (timeZone) opts.timeZone = timeZone;
+        if (fmt === "date") {
+            opts.year = "numeric";
+            opts.month = "2-digit";
+            opts.day = "2-digit";
+        } else if (fmt === "short") {
+            opts.month = "2-digit";
+            opts.day = "2-digit";
+            opts.hour = "2-digit";
+            opts.minute = "2-digit";
+        } else if (fmt === "datetime_sec") {
+            opts.year = "numeric";
+            opts.month = "2-digit";
+            opts.day = "2-digit";
+            opts.hour = "2-digit";
+            opts.minute = "2-digit";
+            opts.second = "2-digit";
+        } else {
+            opts.year = "numeric";
+            opts.month = "2-digit";
+            opts.day = "2-digit";
+            opts.hour = "2-digit";
+            opts.minute = "2-digit";
+        }
+        try {
+            var parts = new Intl.DateTimeFormat("en-CA", opts).formatToParts(d);
+            var map = {};
+            for (var i = 0; i < parts.length; i++) {
+                map[parts[i].type] = parts[i].value;
+            }
+            var h = map.hour === "24" ? "00" : (map.hour || "00");
+            if (fmt === "date") {
+                return map.year + "/" + map.month + "/" + map.day;
+            }
+            if (fmt === "short") {
+                return map.month + "/" + map.day + " " + h + ":" + (map.minute || "00");
+            }
+            if (fmt === "datetime_sec") {
+                return map.year + "/" + map.month + "/" + map.day + " " + h + ":" + (map.minute || "00") + ":" + (map.second || "00");
+            }
+            return map.year + "/" + map.month + "/" + map.day + " " + h + ":" + (map.minute || "00");
+        } catch (e) {
+            return new Intl.DateTimeFormat(undefined, opts).format(d);
+        }
+    }
+
+    function formatElement(el) {
+        if (!el || !el.getAttribute) return;
+        var iso = el.getAttribute("datetime") || "";
+        if (!iso) return;
+        var fmt = el.getAttribute("data-sf-time-format") || "datetime";
+        if (el.getAttribute("data-sf-formatted-iso") === iso && el.getAttribute("data-sf-formatted-fmt") === fmt) {
+            return;
+        }
+        var formatted = formatIso(iso, fmt);
+        if (formatted) {
+            el.textContent = formatted;
+            el.setAttribute("data-sf-formatted-iso", iso);
+            el.setAttribute("data-sf-formatted-fmt", fmt);
+        }
+    }
+
+    var UTC_ISO_EXACT_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z$/;
+
+    function formatPlainIsoCell(el) {
+        if (!el || !el.childNodes || el.childNodes.length !== 1) return;
+        if (el.firstChild.nodeType !== 3) return;
+        var raw = (el.textContent || "").trim();
+        if (!UTC_ISO_EXACT_RE.test(raw)) return;
+        if (el.getAttribute("data-sf-formatted-iso") === raw) return;
+        var formatted = formatIso(raw, "datetime");
+        if (formatted) {
+            el.textContent = formatted;
+            el.setAttribute("data-sf-formatted-iso", raw);
+        }
+    }
+
+    function formatAll(root) {
+        var scope = root || document;
+        if (!scope || !scope.querySelectorAll) return;
+        if (scope.matches && scope.matches("time.sf-local-time[datetime]")) {
+            formatElement(scope);
+        }
+        var nodes = scope.querySelectorAll("time.sf-local-time[datetime]");
+        for (var i = 0; i < nodes.length; i++) {
+            formatElement(nodes[i]);
+        }
+        var cells = scope.querySelectorAll("td span, td");
+        for (var j = 0; j < cells.length; j++) {
+            formatPlainIsoCell(cells[j]);
+        }
+    }
+
+    window.StudyFlowTime = {
+        formatIso: formatIso,
+        formatAll: formatAll
+    };
+
+    function startObserver() {
+        formatAll(document);
+        if (typeof MutationObserver === "undefined" || !document.body) return;
+        var scheduled = false;
+        var observer = new MutationObserver(function () {
+            if (scheduled) return;
+            scheduled = true;
+            requestAnimationFrame(function () {
+                scheduled = false;
+                formatAll(document);
+            });
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+    }
+
+    if (document.readyState === "loading") {
+        document.addEventListener("DOMContentLoaded", startObserver);
+    } else {
+        startObserver();
+    }
+})();
+</script>
 """
 
 

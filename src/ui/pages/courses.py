@@ -18,6 +18,7 @@ import os
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import gradio as gr
+from src.utils.time_utils import render_local_time_html
 
 from src.data.conversation_service import ConversationService, ConversationServiceError
 from src.data.exam_service import ExamService
@@ -375,7 +376,7 @@ class CoursesWorkspaceController:
         if sets:
             items = "".join(
                 f'<li style="margin-bottom:4px;"><strong>{_esc(s.get("title") or "AI 練習題組")}</strong>'
-                f'（{_esc(s.get("question_count", 0))} 題 · {_esc(_fmt_time(s.get("created_at")))}）</li>'
+                f'（{_esc(s.get("question_count", 0))} 題 · {render_local_time_html(s.get("created_at"))}）</li>'
                 for s in sets[:8]
             )
             set_rows = f'<ul style="margin:8px 0 0 18px; font-size:13px; color:#334155;">{items}</ul>'

@@ -16,6 +16,7 @@ import logging
 from typing import Any, Dict, List, Optional, Tuple
 
 import gradio as gr
+from src.utils.time_utils import render_local_time_html
 
 logger = logging.getLogger(__name__)
 
@@ -263,7 +264,7 @@ class LearningDiagnosisController:
                 </div>
                 <div style="font-size:12.5px; color:#334155; margin-top:6px;">{_esc(it['diagnosis_reason'])}</div>
                 <div style="font-size:11.5px; color:#64748B; margin-top:4px;">
-                    樣本：{it['attempt_count']} 題（{_esc(it['confidence_label'])}） ｜ 關聯錯題：{len(it['related_wrong_ids'])} 題 ｜ 最近作答：{_esc(_fmt_time(it['last_practiced_at']))}
+                    樣本：{it['attempt_count']} 題（{_esc(it['confidence_label'])}） ｜ 關聯錯題：{len(it['related_wrong_ids'])} 題 ｜ 最近作答：{render_local_time_html(it['last_practiced_at'])}
                 </div>
             </div>
             """)
@@ -297,7 +298,7 @@ class LearningDiagnosisController:
                 f'<td style="padding:8px 10px; border-bottom:1px solid #E2E8F0;">{_status_badge(it["diagnosis_status"])}</td>'
                 f'<td style="padding:8px 10px; border-bottom:1px solid #E2E8F0; font-size:12px; color:#334155;">{_esc(it["primary_error_label"])}</td>'
                 f'<td style="padding:8px 10px; border-bottom:1px solid #E2E8F0; font-size:12px; color:#475569;">{_esc(rep_txt)}</td>'
-                f'<td style="padding:8px 10px; border-bottom:1px solid #E2E8F0; font-size:11.5px; color:#64748B;">{_esc(_fmt_time(it["last_practiced_at"]))}</td>'
+                f'<td style="padding:8px 10px; border-bottom:1px solid #E2E8F0; font-size:11.5px; color:#64748B;">{render_local_time_html(it["last_practiced_at"])}</td>'
                 "</tr>"
             )
         return (
@@ -365,7 +366,7 @@ class LearningDiagnosisController:
             concepts_txt = "、".join(r.get("concepts") or [])
             rows.append(
                 f'<li style="margin-bottom:6px; font-size:12.5px; color:#334155;">'
-                f'<strong>{_esc(_fmt_time(r.get("answered_at")))}</strong> ｜ {_esc(r.get("subject"))} ｜ '
+                f'<strong>{render_local_time_html(r.get("answered_at"))}</strong> ｜ {_esc(r.get("subject"))} ｜ '
                 f'{_esc(r.get("chapter"))} ｜ {_esc(concepts_txt)} → {badge}</li>'
             )
         return f'<ul style="margin:6px 0 0 18px; line-height:1.6;">{"".join(rows)}</ul>'
@@ -458,7 +459,7 @@ class LearningDiagnosisController:
                 outcome_html = f'<strong style="color:#991B1B;">答錯</strong>（{err_lbl}）'
             rec_lis_parts.append(
                 f'<li style="margin-bottom:4px; font-size:12px; color:#334155;">'
-                f'{_esc(_fmt_time(r.get("timestamp")))} ｜ {_esc(r.get("question_type"))} ｜ {outcome_html}</li>'
+                f'{render_local_time_html(r.get("timestamp"))} ｜ {_esc(r.get("question_type"))} ｜ {outcome_html}</li>'
             )
         rec_lis = "".join(rec_lis_parts)
         acc_txt = f"{it['accuracy_rate']:.1f}%" if it["accuracy_rate"] is not None else "—"

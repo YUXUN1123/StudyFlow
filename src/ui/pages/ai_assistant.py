@@ -17,6 +17,7 @@ import threading
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import gradio as gr
+from src.utils.time_utils import render_local_time_html
 
 from src.data.conversation_models import new_uuid
 from src.data.conversation_service import (
@@ -469,7 +470,7 @@ def _render_header_html(conv_data: Optional[Dict[str, Any]]) -> str:
     conv = conv_data["conversation"]
     title = html.escape(str(conv.get("title") or "未命名對話"))
     msg_count = int(conv.get("message_count") or len(conv_data.get("messages") or []))
-    updated = html.escape(_format_short_time(conv.get("updated_at")))
+    updated = render_local_time_html(conv.get("updated_at"), fmt="short")
     is_archived = conv.get("status") == "archived"
 
     subject = ""
@@ -488,7 +489,7 @@ def _render_header_html(conv_data: Optional[Dict[str, Any]]) -> str:
 
     if is_archived:
         state_pill = '<span class="sf-state-pill sf-state-pill-archived">已封存（唯讀）</span>'
-        archived_at = html.escape(_format_short_time(conv.get("archived_at") or conv.get("updated_at")))
+        archived_at = render_local_time_html(conv.get("archived_at") or conv.get("updated_at"), fmt="short")
         time_label = f"封存於 {archived_at}"
     else:
         state_pill = '<span class="sf-state-pill sf-state-pill-active">延續追問</span>'
@@ -1167,7 +1168,7 @@ def _render_conversation_stream_html(
         u_raw = str(m.get("content") or "")
         u_short = _normalize_nav_text(u_raw, max_len=48)
         u_html = html.escape(u_raw).replace("\n", "<br>")
-        u_time = html.escape(_format_short_time(m.get("created_at")))
+        u_time = render_local_time_html(m.get("created_at"), fmt="short")
 
         asst = asst_by_parent.get(u_mid)
         if asst is not None:

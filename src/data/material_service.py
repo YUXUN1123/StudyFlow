@@ -32,7 +32,8 @@ import json
 import time
 import uuid
 import shutil
-from datetime import datetime, timezone
+from datetime import datetime
+from src.utils.time_utils import utc_now_iso, timezone
 from typing import List, Dict, Any, Optional, Tuple
 
 _logger = logging.getLogger(__name__)
@@ -525,7 +526,7 @@ class MaterialService:
             size_display = f"{file_size_bytes / (1024 * 1024):.2f} MB"
 
         file_type_upper = "PDF" if ext == ".pdf" else "DOCX"
-        upload_time_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        upload_time_str = utc_now_iso()
 
         # 結構化內容解析
         parsed_data = None

@@ -17,6 +17,7 @@ import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import gradio as gr
+from src.utils.time_utils import render_local_time_html
 
 from src.config import CHAPTER_REVIEWS_DIR
 from src.data.ai_practice_models import VALID_AI_DIFFICULTIES, VALID_AI_QUESTION_TYPES
@@ -136,7 +137,7 @@ def _render_review_header_html(bundle: Optional[Dict[str, Any]]) -> str:
     if rev.get("chapter_name"):
         meta_bits.append(f"章節：{rev['chapter_name']}")
     meta_bits.append(f"教材數：{len(rev.get('material_ids') or [])} 份")
-    meta_bits.append(f"更新時間：{_fmt_time(rev.get('updated_at'))}")
+    updated_time_html = render_local_time_html(rev.get("updated_at"))
     if ai_info.get("used_cloud_ai") and ai_info.get("provider"):
         model_txt = f" / {ai_info['model']}" if ai_info.get("model") else ""
         meta_bits.append(f"AI：{ai_info['provider']}{model_txt}")
@@ -187,7 +188,7 @@ def _render_review_header_html(bundle: Optional[Dict[str, Any]]) -> str:
         '<div class="sf-review-header-card" '
         'style="padding:16px 18px; border-radius:10px; border:1px solid #E2E8F0; background:#FFFFFF;">'
         f'<div style="font-size:18px; font-weight:800; color:#0F172A; line-height:1.35;">{_esc(rev.get("title") or "個人化章節複習")}</div>'
-        f'<div style="font-size:12.5px; color:#64748B; margin-top:4px;">{_esc(" ｜ ".join(meta_bits))}</div>'
+        f'<div style="font-size:12.5px; color:#64748B; margin-top:4px;">{_esc(" ｜ ".join(meta_bits))} ｜ 更新時間：{updated_time_html}</div>'
         f"{badges_html}"
         f"{ref_notes_html}"
         f"{notice_html}"
